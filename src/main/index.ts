@@ -112,8 +112,11 @@ import {
   openMicrosoftStoreForBedrock,
 } from './bedrock/bedrockManager';
 import {
-  checkForAppUpdates,
   downloadAndInstallAppUpdate,
+  getAutoUpdateStatus,
+  startAutoUpdateManager,
+  stopAutoUpdateManager,
+  triggerUpdateCheck,
 } from './updater/githubUpdater';
 
 app.setName('Ember Client');
@@ -679,7 +682,8 @@ function registerIpcHandlers(): void {
   });
 
   // ---------- GitHub Releases App Auto-Updater ----------
-  ipcMain.handle('updater:check', () => checkForAppUpdates());
+  ipcMain.handle('updater:status', () => getAutoUpdateStatus());
+  ipcMain.handle('updater:check', () => triggerUpdateCheck(false));
   ipcMain.handle('updater:downloadAndInstall', (_e, downloadUrl: string, assetName: string) =>
     downloadAndInstallAppUpdate(downloadUrl, assetName)
   );
@@ -702,6 +706,12 @@ if (!gotSingleInstanceLock) {
     ensureDefaultProfilesExist();
     registerIpcHandlers();
     getOrCreateAppWindow(initialMode);
+
+    // Start automatic background updater (updates silently when Minecraft is not running,
+    // or waits until Minecraft closes and then updates + restarts automatically)
+    startAutoUpdateManager((status) => {
+      broadcastToAll('updater:status', status);
+    });
 
     // Watch shared local cosmetics & capes directories so changes made in standalone
     // Ember Client Studio.exe appear immediately in an already-open Ember Client.exe
@@ -748,6 +758,10 @@ if (!gotSingleInstanceLock) {
         getOrCreateAppWindow(initialMode);
       }
     });
+  });
+
+  app.on('before-quit', () => {
+    stopAutoUpdateManager();
   });
 
   app.on('window-all-closed', () => {

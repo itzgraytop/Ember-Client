@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppUpdateInfo,
+  AutoUpdateStatus,
   BedrockChannel,
   BedrockInstallationInfo,
   BedrockProfile,
@@ -212,11 +213,13 @@ export interface EmberBridgeApi {
     lock: () => Promise<{ unlocked: boolean }>;
   };
   updater: {
+    status: () => Promise<AutoUpdateStatus>;
     check: () => Promise<AppUpdateInfo>;
     downloadAndInstall: (
       downloadUrl: string,
       assetName: string
-    ) => Promise<{ mode: 'restarting' | 'downloaded'; filePath: string; message: string }>;
+    ) => Promise<{ mode: 'restarting' | 'waiting' | 'downloaded'; filePath: string; message: string }>;
+    onStatus: (cb: (status: AutoUpdateStatus) => void) => () => void;
   };
   bedrock: {
     detect: () => Promise<BedrockInstallationInfo>;
@@ -363,9 +366,11 @@ const api: EmberBridgeApi = {
     lock: () => ipcRenderer.invoke('studio:lock'),
   },
   updater: {
+    status: () => ipcRenderer.invoke('updater:status'),
     check: () => ipcRenderer.invoke('updater:check'),
     downloadAndInstall: (downloadUrl, assetName) =>
       ipcRenderer.invoke('updater:downloadAndInstall', downloadUrl, assetName),
+    onStatus: (cb) => subscribe('updater:status', cb),
   },
   bedrock: {
     detect: () => ipcRenderer.invoke('bedrock:detect'),

@@ -43,6 +43,23 @@ interface ActiveLaunch {
 }
 
 const activeLaunches = new Map<string, ActiveLaunch>();
+const launchStateListeners = new Set<(runningCount: number) => void>();
+
+function notifyLaunchStateChanged(): void {
+  const count = activeLaunches.size;
+  for (const listener of launchStateListeners) {
+    try {
+      listener(count);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function onActiveLaunchesChanged(listener: (runningCount: number) => void): () => void {
+  launchStateListeners.add(listener);
+  return () => launchStateListeners.delete(listener);
+}
 
 export function isProfileRunning(profileId: string): boolean {
   return activeLaunches.has(profileId);
@@ -60,6 +77,7 @@ export function stopOrCancelLaunch(profileId: string): boolean {
     entry.child.kill();
   }
   activeLaunches.delete(profileId);
+  notifyLaunchStateChanged();
   return true;
 }
 
@@ -226,6 +244,7 @@ export async function launchProfile(
     recentLogs: [],
   };
   activeLaunches.set(profileId, launchState);
+  notifyLaunchStateChanged();
 
   const emitProgress = (stage: LaunchProgressEvent['stage'], message: string, percent: number) => {
     callbacks.onProgress({ profileId, stage, message, percent });
@@ -540,6 +559,7 @@ export async function launchProfile(
 
     child.on('error', (err) => {
       activeLaunches.delete(profileId);
+      notifyLaunchStateChanged();
       emitLog('launcher', `Process spawn error: ${err.message}`);
       emitProgress('error', `Failed to start Java process: ${err.message}`, 0);
     });
@@ -549,6 +569,7 @@ export async function launchProfile(
       markProfilePlayed(profile.id, elapsedMinutes);
       syncSharedSettingsAfterExit(profile);
       activeLaunches.delete(profileId);
+      notifyLaunchStateChanged();
 
       if (code === 0 || controller.signal.aborted) {
         emitLog('launcher', `Minecraft exited cleanly (code ${code ?? 0}).`);
@@ -567,6 +588,7 @@ export async function launchProfile(
     });
   } catch (err) {
     activeLaunches.delete(profileId);
+    notifyLaunchStateChanged();
     const msg = err instanceof Error ? err.message : String(err);
     emitLog('launcher', `Launch failed: ${msg}`);
     emitProgress('error', msg, 0);

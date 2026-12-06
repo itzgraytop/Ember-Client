@@ -17,7 +17,7 @@ import {
 import type {
   AppearanceSettings,
   AppMode,
-  AppUpdateInfo,
+  AutoUpdateStatus,
   CrashAnalysis,
   DownloadProgressEvent,
   GameEdition,
@@ -116,7 +116,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [modsInitialQuery, setModsInitialQuery] = useState<string | undefined>(undefined);
   const [studioUnlocked, setStudioUnlocked] = useState(false);
-  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AutoUpdateStatus | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
 
@@ -215,22 +215,29 @@ export default function App() {
       window.ember.launch.onCrash((analysis) => {
         setActiveCrash(analysis);
       }),
+      window.ember.updater.onStatus((status) => {
+        setUpdateStatus(status);
+        if (
+          status.phase === 'downloading' ||
+          status.phase === 'waiting-for-game-exit' ||
+          status.phase === 'installing'
+        ) {
+          setUpdateDismissed(false);
+        }
+      }),
     ];
 
-    const updateTimer = setTimeout(() => {
-      window.ember.updater
-        .check()
-        .then((info) => {
-          if (mounted && info.updateAvailable) setAppUpdate(info);
-        })
-        .catch(() => {
-          // Silent background update check
-        });
-    }, 3500);
+    window.ember.updater
+      .status()
+      .then((status) => {
+        if (mounted) setUpdateStatus(status);
+      })
+      .catch(() => {
+        // ignore initial status fetch errors
+      });
 
     return () => {
       mounted = false;
-      clearTimeout(updateTimer);
       for (const u of unsubs) u();
     };
   }, []);
@@ -433,73 +440,105 @@ export default function App() {
         </nav>
 
         <main className="main-content">
-          {appUpdate && appUpdate.updateAvailable && !updateDismissed && (
-            <div
-              className="banner"
-              style={{
-                marginBottom: 14,
-                borderColor: 'var(--accent)',
-                background: 'var(--accent-soft)',
-                color: 'var(--text-primary)',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-              }}
-            >
-              <div className="row" style={{ gap: 10 }}>
-                <Download size={16} color="var(--accent-hover)" />
-                <div>
-                  <strong>Ember Client v{appUpdate.latestVersion} is available!</strong>{' '}
-                  <span style={{ color: 'var(--text-secondary)' }}>
-                    (Current: v{appUpdate.currentVersion})
-                  </span>
+          {updateStatus &&
+            !updateDismissed &&
+            (updateStatus.phase === 'downloading' ||
+              updateStatus.phase === 'waiting-for-game-exit' ||
+              updateStatus.phase === 'installing' ||
+              updateStatus.phase === 'available-manual') && (
+              <div
+                className="banner"
+                style={{
+                  marginBottom: 14,
+                  borderColor: 'var(--accent)',
+                  background: 'var(--accent-soft)',
+                  color: 'var(--text-primary)',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                }}
+              >
+                <div className="row" style={{ gap: 10, flex: 1, minWidth: 260 }}>
+                  <Download size={16} color="var(--accent-hover)" style={{ flexShrink: 0 }} />
+                  <div style={{ flex: 1 }}>
+                    <div>
+                      <strong>
+                        {updateStatus.phase === 'downloading'
+                          ? `Auto-updating Ember Client to v${updateStatus.latestVersion ?? 'latest'}...`
+                          : updateStatus.phase === 'waiting-for-game-exit'
+                            ? `Ember Client v${updateStatus.latestVersion ?? 'latest'} ready to install`
+                            : updateStatus.phase === 'installing'
+                              ? `Updating Ember Client to v${updateStatus.latestVersion ?? 'latest'}...`
+                              : `Ember Client v${updateStatus.latestVersion ?? 'latest'} is available`}
+                      </strong>{' '}
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {updateStatus.message}
+                      </span>
+                    </div>
+                    {updateStatus.phase === 'downloading' && (
+                      <div className="progress-track" style={{ marginTop: 6, maxWidth: 340 }}>
+                        <div
+                          className="progress-fill"
+                          style={{ width: `${Math.max(4, updateStatus.progressPercent)}%` }}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  {updateStatus.phase === 'available-manual' &&
+                    updateStatus.assetDownloadUrl &&
+                    updateStatus.assetName && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={updatingApp}
+                        onClick={async () => {
+                          setUpdatingApp(true);
+                          try {
+                            const res = await window.ember.updater.downloadAndInstall(
+                              updateStatus.assetDownloadUrl!,
+                              updateStatus.assetName!
+                            );
+                            notify(res.message);
+                          } catch (err) {
+                            notify(
+                              `Update download failed: ${err instanceof Error ? err.message : String(err)}`
+                            );
+                          } finally {
+                            setUpdatingApp(false);
+                          }
+                        }}
+                      >
+                        <Download size={13} />
+                        {updatingApp ? 'Downloading...' : 'Download Release'}
+                      </button>
+                    )}
+                  {updateStatus.phase === 'available-manual' && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          void window.ember.system.openExternal(updateStatus.releaseUrl)
+                        }
+                      >
+                        <ExternalLink size={13} /> GitHub Release
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setUpdateDismissed(true)}
+                        aria-label="Dismiss update banner"
+                      >
+                        <X size={13} />
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
-              <div className="row" style={{ gap: 6 }}>
-                {appUpdate.assetDownloadUrl && appUpdate.assetName && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={updatingApp}
-                    onClick={async () => {
-                      setUpdatingApp(true);
-                      try {
-                        const res = await window.ember.updater.downloadAndInstall(
-                          appUpdate.assetDownloadUrl!,
-                          appUpdate.assetName!
-                        );
-                        notify(res.message);
-                      } catch (err) {
-                        notify(
-                          `Update download failed: ${err instanceof Error ? err.message : String(err)}`
-                        );
-                      } finally {
-                        setUpdatingApp(false);
-                      }
-                    }}
-                  >
-                    <Download size={13} />
-                    {updatingApp ? 'Downloading Update...' : 'Update Now'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => void window.ember.system.openExternal(appUpdate.releaseUrl)}
-                >
-                  <ExternalLink size={13} /> GitHub Release
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => setUpdateDismissed(true)}
-                  aria-label="Dismiss update banner"
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            </div>
-          )}
+            )}
 
           {settings && nav === 'home' && appMode === 'client' && activeEdition === 'java' && (
             <HomePage

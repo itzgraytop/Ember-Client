@@ -1,16 +1,54 @@
 import { app, shell } from 'electron';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AppUpdateInfo } from '../../shared/types';
+import { promisify } from 'node:util';
+import type { AppUpdateInfo, AutoUpdateStatus } from '../../shared/types';
 import { downloadFileVerified } from '../launch/downloader';
+import { getRunningProfileIds, onActiveLaunchesChanged } from '../launch/gameLauncher';
 import { appendLauncherLog } from '../storage';
+
+const execFileAsync = promisify(execFile);
 
 const GITHUB_OWNER = 'itzgraytop';
 const GITHUB_REPO = 'Ember-Client';
 const RELEASES_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 const RELEASES_WEB = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`;
+const CHECK_INTERVAL_MS = 15 * 60 * 1000; // Re-check every 15 minutes
+const GAME_EXIT_POLL_MS = 4000; // Poll every 4s while waiting for Bedrock/Java exit
+
+type InstallKind = 'windows-portable' | 'windows-installed' | 'linux-appimage' | 'dev-or-manual';
+
+interface StagedUpdate {
+  version: string;
+  assetName: string;
+  assetDownloadUrl: string;
+  releaseUrl: string;
+  filePath: string;
+  installKind: Exclude<InstallKind, 'dev-or-manual'>;
+}
+
+let statusListener: ((status: AutoUpdateStatus) => void) | null = null;
+let currentStatus: AutoUpdateStatus = {
+  phase: 'idle',
+  currentVersion: '0.0.0',
+  latestVersion: null,
+  progressPercent: 0,
+  message: '',
+  releaseUrl: RELEASES_WEB,
+  assetName: null,
+  assetDownloadUrl: null,
+  minecraftRunning: false,
+  checkedAt: null,
+};
+
+let stagedUpdate: StagedUpdate | null = null;
+let activeCheckOrDownload: Promise<AppUpdateInfo> | null = null;
+let isApplyingUpdate = false;
+let gameExitWatchTimer: NodeJS.Timeout | null = null;
+let periodicCheckTimer: NodeJS.Timeout | null = null;
+let managerStarted = false;
 
 function parseSemver(raw: string): [number, number, number] {
   const cleaned = raw.trim().replace(/^v/i, '').split('-')[0];
@@ -24,6 +62,70 @@ export function isVersionNewer(latest: string, current: string): boolean {
   if (lMaj !== cMaj) return lMaj > cMaj;
   if (lMin !== cMin) return lMin > cMin;
   return lPat > cPat;
+}
+
+function detectInstallKind(): InstallKind {
+  if (process.platform === 'win32') {
+    const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
+    if (portableExe && fs.existsSync(portableExe)) {
+      return 'windows-portable';
+    }
+    if (app.isPackaged) {
+      return 'windows-installed';
+    }
+    return 'dev-or-manual';
+  }
+  if (process.platform === 'linux') {
+    const appImagePath = process.env.APPIMAGE;
+    if (appImagePath && fs.existsSync(appImagePath)) {
+      return 'linux-appimage';
+    }
+    return 'dev-or-manual';
+  }
+  return 'dev-or-manual';
+}
+
+function setStatus(patch: Partial<AutoUpdateStatus>): void {
+  currentStatus = {
+    ...currentStatus,
+    currentVersion: app.getVersion(),
+    ...patch,
+  };
+  statusListener?.(currentStatus);
+}
+
+export function getAutoUpdateStatus(): AutoUpdateStatus {
+  return {
+    ...currentStatus,
+    currentVersion: app.getVersion(),
+  };
+}
+
+/**
+ * Returns true if any Minecraft: Java Edition profile launched by Ember Client
+ * OR Minecraft: Bedrock Edition (Windows) is currently running.
+ */
+export async function isAnyMinecraftRunning(): Promise<boolean> {
+  if (getRunningProfileIds().length > 0) {
+    return true;
+  }
+
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync(
+        'tasklist',
+        ['/FI', 'IMAGENAME eq Minecraft.Windows.exe', '/NH'],
+        { timeout: 3000, windowsHide: true }
+      );
+      if (stdout.toLowerCase().includes('minecraft.windows.exe')) {
+        return true;
+      }
+    } catch {
+      // Non-fatal if tasklist unavailable
+    }
+  }
+
+  return false;
 }
 
 export async function checkForAppUpdates(): Promise<AppUpdateInfo> {
@@ -74,9 +176,8 @@ export async function checkForAppUpdates(): Promise<AppUpdateInfo> {
 
     let matchedAsset: { name: string; browser_download_url: string; size: number } | undefined;
     if (process.platform === 'win32') {
-      const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
-      const isInstalledExe = app.isPackaged && !isPortable;
-      if (isInstalledExe) {
+      const installKind = detectInstallKind();
+      if (installKind === 'windows-installed') {
         matchedAsset =
           assets.find((a) => a.name.toLowerCase().includes('setup') && a.name.toLowerCase().endsWith('.exe')) ??
           assets.find((a) => a.name.toLowerCase().endsWith('.exe'));
@@ -124,30 +225,66 @@ export async function checkForAppUpdates(): Promise<AppUpdateInfo> {
   }
 }
 
-/**
- * Downloads the latest Windows .exe or Linux .AppImage from GitHub Releases and either
- * swaps & relaunches in-place (when running as a portable .exe or AppImage) or saves
- * cleanly to Downloads and reveals it to the user.
- */
-export async function downloadAndInstallAppUpdate(
-  downloadUrl: string,
+function resolveStageDestination(
+  installKind: Exclude<InstallKind, 'dev-or-manual'>,
+  version: string,
   assetName: string
-): Promise<{ mode: 'restarting' | 'downloaded'; filePath: string; message: string }> {
-  appendLauncherLog(`Downloading Ember Client update: ${assetName}`);
+): string {
+  if (installKind === 'windows-portable') {
+    const portableExe = process.env.PORTABLE_EXECUTABLE_FILE!;
+    return `${portableExe}.update`;
+  }
+  if (installKind === 'linux-appimage') {
+    const appImagePath = process.env.APPIMAGE!;
+    return `${appImagePath}.update`;
+  }
+  // Windows NSIS installed build -> stage into temp directory
+  const safeAsset = path.basename(assetName).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const safeVer = version.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return path.join(os.tmpdir(), `ember-update-v${safeVer}-${safeAsset}`);
+}
 
-  // Case 1: Windows portable .exe in-place swap & relaunch
-  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE;
-  if (process.platform === 'win32' && portableExe && fs.existsSync(portableExe)) {
-    const stagedPath = `${portableExe}.update`;
-    await downloadFileVerified({ url: downloadUrl, destination: stagedPath });
+/**
+ * Applies an already-downloaded staged update silently with ZERO manual input
+ * and automatically restarts Ember Client into the new version.
+ */
+function executeSilentInstallAndRestart(staged: StagedUpdate): void {
+  appendLauncherLog(
+    `Applying silent Ember Client v${staged.version} update (${staged.installKind}) and restarting...`
+  );
 
+  if (staged.installKind === 'windows-portable') {
+    const portableExe = process.env.PORTABLE_EXECUTABLE_FILE!;
     const helperBat = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.bat`);
     const batContent = [
       '@echo off',
-      'timeout /t 2 /nobreak >nul',
-      `move /y "${stagedPath}" "${portableExe}" >nul`,
-      `start "" "${portableExe}"`,
-      'del "%~f0"',
+      'setlocal',
+      `set "PID=${process.pid}"`,
+      `set "STAGED=${staged.filePath}"`,
+      `set "TARGET=${portableExe}"`,
+      'set /a ATTEMPTS=0',
+      ':wait_pid',
+      'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
+      'if not errorlevel 1 (',
+      '  set /a ATTEMPTS+=1',
+      '  if %ATTEMPTS% LSS 30 (',
+      '    timeout /t 1 /nobreak >nul',
+      '    goto wait_pid',
+      '  )',
+      ')',
+      'set /a RETRIES=0',
+      ':swap_file',
+      'move /y "%STAGED%" "%TARGET%" >nul 2>&1',
+      'if errorlevel 1 (',
+      '  set /a RETRIES+=1',
+      '  if %RETRIES% LSS 20 (',
+      '    timeout /t 1 /nobreak >nul',
+      '    goto swap_file',
+      '  )',
+      ')',
+      'set "ELECTRON_RUN_AS_NODE="',
+      'start "" "%TARGET%"',
+      'del /f /q "%~f0" >nul 2>&1',
     ].join('\r\n');
     fs.writeFileSync(helperBat, batContent, 'utf-8');
 
@@ -157,50 +294,466 @@ export async function downloadAndInstallAppUpdate(
       windowsHide: true,
     }).unref();
 
-    setTimeout(() => app.quit(), 400);
-    return {
-      mode: 'restarting',
-      filePath: portableExe,
-      message: 'Update downloaded! Restarting into the new version of Ember Client...',
-    };
+    setTimeout(() => app.quit(), 350);
+    return;
   }
 
-  // Case 1b: Windows Setup Installer (.exe) upgrade
-  if (
-    process.platform === 'win32' &&
-    app.isPackaged &&
-    !portableExe &&
-    assetName.toLowerCase().includes('setup')
-  ) {
-    const installerPath = path.join(os.tmpdir(), assetName);
-    await downloadFileVerified({ url: downloadUrl, destination: installerPath });
-    spawn(installerPath, [], { detached: true, stdio: 'ignore' }).unref();
-    setTimeout(() => app.quit(), 400);
-    return {
-      mode: 'restarting',
-      filePath: installerPath,
-      message: 'Setup installer downloaded! Launching Ember Client Setup to complete the update...',
-    };
+  if (staged.installKind === 'windows-installed') {
+    const exePath = process.execPath;
+    const exeName = path.basename(exePath);
+    const helperBat = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.bat`);
+    const batContent = [
+      '@echo off',
+      'setlocal',
+      `set "PID=${process.pid}"`,
+      `set "INSTALLER=${staged.filePath}"`,
+      `set "EXE_PATH=${exePath}"`,
+      `set "EXE_NAME=${exeName}"`,
+      'set /a ATTEMPTS=0',
+      ':wait_pid',
+      'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
+      'if not errorlevel 1 (',
+      '  set /a ATTEMPTS+=1',
+      '  if %ATTEMPTS% LSS 30 (',
+      '    timeout /t 1 /nobreak >nul',
+      '    goto wait_pid',
+      '  )',
+      ')',
+      'timeout /t 1 /nobreak >nul',
+      'set "ELECTRON_RUN_AS_NODE="',
+      'start "" /wait "%INSTALLER%" /S --updated --force-run',
+      'del /f /q "%INSTALLER%" >nul 2>&1',
+      'timeout /t 2 /nobreak >nul',
+      'tasklist /FI "IMAGENAME eq %EXE_NAME%" 2>nul | find /i "%EXE_NAME%" >nul',
+      'if errorlevel 1 (',
+      '  if exist "%EXE_PATH%" start "" "%EXE_PATH%"',
+      ')',
+      'del /f /q "%~f0" >nul 2>&1',
+    ].join('\r\n');
+    fs.writeFileSync(helperBat, batContent, 'utf-8');
+
+    spawn('cmd.exe', ['/c', helperBat], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }).unref();
+
+    setTimeout(() => app.quit(), 350);
+    return;
   }
 
-  // Case 2: Linux AppImage in-place swap & relaunch
-  const appImagePath = process.env.APPIMAGE;
-  if (process.platform === 'linux' && appImagePath && fs.existsSync(appImagePath)) {
-    const stagedPath = `${appImagePath}.update`;
-    await downloadFileVerified({ url: downloadUrl, destination: stagedPath });
-    fs.chmodSync(stagedPath, 0o755);
-    fs.renameSync(stagedPath, appImagePath);
+  if (staged.installKind === 'linux-appimage') {
+    const appImagePath = process.env.APPIMAGE!;
+    fs.chmodSync(staged.filePath, 0o755);
+    fs.renameSync(staged.filePath, appImagePath);
 
     spawn(appImagePath, [], { detached: true, stdio: 'ignore' }).unref();
-    setTimeout(() => app.quit(), 400);
+    setTimeout(() => app.quit(), 350);
+  }
+}
+
+function stopGameExitWatcher(): void {
+  if (gameExitWatchTimer) {
+    clearInterval(gameExitWatchTimer);
+    gameExitWatchTimer = null;
+  }
+}
+
+function startGameExitWatcher(): void {
+  if (gameExitWatchTimer) return;
+  gameExitWatchTimer = setInterval(() => {
+    void tryApplyStagedUpdate(true);
+  }, GAME_EXIT_POLL_MS);
+}
+
+/**
+ * Attempts to apply the staged update if Minecraft is not running.
+ * If Minecraft IS running, waits silently and retries automatically when the game exits.
+ */
+async function tryApplyStagedUpdate(fromGameExit = false): Promise<void> {
+  if (!stagedUpdate || isApplyingUpdate) return;
+  if (!fs.existsSync(stagedUpdate.filePath)) {
+    stagedUpdate = null;
+    stopGameExitWatcher();
+    return;
+  }
+
+  const mcRunning = await isAnyMinecraftRunning();
+  if (mcRunning) {
+    startGameExitWatcher();
+    setStatus({
+      phase: 'waiting-for-game-exit',
+      latestVersion: stagedUpdate.version,
+      progressPercent: 100,
+      minecraftRunning: true,
+      releaseUrl: stagedUpdate.releaseUrl,
+      assetName: stagedUpdate.assetName,
+      assetDownloadUrl: stagedUpdate.assetDownloadUrl,
+      message: `Ember Client v${stagedUpdate.version} is downloaded and ready — will update and restart automatically when you close Minecraft.`,
+      error: undefined,
+    });
+    return;
+  }
+
+  isApplyingUpdate = true;
+  stopGameExitWatcher();
+  const target = stagedUpdate;
+
+  setStatus({
+    phase: 'installing',
+    latestVersion: target.version,
+    progressPercent: 100,
+    minecraftRunning: false,
+    releaseUrl: target.releaseUrl,
+    assetName: target.assetName,
+    assetDownloadUrl: target.assetDownloadUrl,
+    message: `Updating Ember Client to v${target.version} and restarting...`,
+    error: undefined,
+  });
+
+  // Brief grace period so the user sees the update status (and if Minecraft just closed,
+  // gives it a moment to finish saving worlds/configs) before we re-verify and restart.
+  const delayMs = fromGameExit ? 1600 : 1200;
+  await new Promise((r) => setTimeout(r, delayMs));
+
+  // Re-check right before restarting in case the user clicked Play during the grace delay
+  const startedPlayingAgain = await isAnyMinecraftRunning();
+  if (startedPlayingAgain) {
+    isApplyingUpdate = false;
+    startGameExitWatcher();
+    setStatus({
+      phase: 'waiting-for-game-exit',
+      latestVersion: target.version,
+      progressPercent: 100,
+      minecraftRunning: true,
+      releaseUrl: target.releaseUrl,
+      assetName: target.assetName,
+      assetDownloadUrl: target.assetDownloadUrl,
+      message: `Ember Client v${target.version} is ready — will update and restart automatically when you close Minecraft.`,
+      error: undefined,
+    });
+    return;
+  }
+
+  try {
+    executeSilentInstallAndRestart(target);
+  } catch (err) {
+    isApplyingUpdate = false;
+    const msg = err instanceof Error ? err.message : String(err);
+    appendLauncherLog(`Silent auto-update apply failed: ${msg}`);
+    setStatus({
+      phase: 'error',
+      latestVersion: target.version,
+      message: `Failed to apply Ember Client v${target.version}: ${msg}`,
+      error: msg,
+    });
+  }
+}
+
+async function runAutomaticCheckAndStage(silent: boolean): Promise<AppUpdateInfo> {
+  // If we already downloaded a staged update and are waiting for Minecraft to close,
+  // just check if Minecraft exited instead of re-downloading.
+  if (stagedUpdate && fs.existsSync(stagedUpdate.filePath)) {
+    const info = await checkForAppUpdates();
+    if (!info.error && info.latestVersion === stagedUpdate.version) {
+      await tryApplyStagedUpdate(false);
+      return info;
+    }
+    if (!info.error && info.latestVersion && info.latestVersion !== stagedUpdate.version) {
+      // A newer version came out while waiting; replace staged update
+      try {
+        fs.unlinkSync(stagedUpdate.filePath);
+      } catch {
+        // ignore cleanup error
+      }
+      stagedUpdate = null;
+    }
+  }
+
+  if (!silent) {
+    setStatus({
+      phase: 'checking',
+      progressPercent: 0,
+      message: 'Checking GitHub Releases for Ember Client updates...',
+      error: undefined,
+    });
+  }
+
+  const info = await checkForAppUpdates();
+  const mcRunning = await isAnyMinecraftRunning();
+
+  if (info.error) {
+    if (!silent) {
+      setStatus({
+        phase: 'error',
+        latestVersion: null,
+        progressPercent: 0,
+        minecraftRunning: mcRunning,
+        checkedAt: info.checkedAt,
+        releaseUrl: info.releaseUrl,
+        assetName: null,
+        assetDownloadUrl: null,
+        message: `Could not check for updates: ${info.error}`,
+        error: info.error,
+      });
+    }
+    return info;
+  }
+
+  if (!info.updateAvailable || !info.latestVersion) {
+    setStatus({
+      phase: 'up-to-date',
+      latestVersion: info.latestVersion,
+      progressPercent: 0,
+      minecraftRunning: mcRunning,
+      checkedAt: info.checkedAt,
+      releaseUrl: info.releaseUrl,
+      assetName: info.assetName,
+      assetDownloadUrl: info.assetDownloadUrl,
+      message: info.latestVersion
+        ? `Ember Client is up to date (v${info.latestVersion}).`
+        : 'No GitHub Releases published yet.',
+      error: undefined,
+    });
+    return info;
+  }
+
+  const installKind = detectInstallKind();
+  if (installKind === 'dev-or-manual' || !info.assetDownloadUrl || !info.assetName) {
+    // Dev mode or no auto-updatable asset: report availability without interrupting development
+    setStatus({
+      phase: 'available-manual',
+      latestVersion: info.latestVersion,
+      progressPercent: 0,
+      minecraftRunning: mcRunning,
+      checkedAt: info.checkedAt,
+      releaseUrl: info.releaseUrl,
+      assetName: info.assetName,
+      assetDownloadUrl: info.assetDownloadUrl,
+      message: `Ember Client v${info.latestVersion} is available on GitHub Releases.`,
+      error: undefined,
+    });
+    return info;
+  }
+
+  // Packaged app (Windows Setup install, Windows Portable, or Linux AppImage):
+  // Download silently in the background with ZERO manual input!
+  const destPath = resolveStageDestination(installKind, info.latestVersion, info.assetName);
+  appendLauncherLog(
+    `Auto-updater found Ember Client v${info.latestVersion}. Downloading ${info.assetName} silently...`
+  );
+
+  setStatus({
+    phase: 'downloading',
+    latestVersion: info.latestVersion,
+    progressPercent: 0,
+    minecraftRunning: mcRunning,
+    checkedAt: info.checkedAt,
+    releaseUrl: info.releaseUrl,
+    assetName: info.assetName,
+    assetDownloadUrl: info.assetDownloadUrl,
+    message: `Downloading Ember Client v${info.latestVersion} update in the background...`,
+    error: undefined,
+  });
+
+  try {
+    await downloadFileVerified({
+      url: info.assetDownloadUrl,
+      destination: destPath,
+      size: info.assetSize > 0 ? info.assetSize : undefined,
+      onProgress: (downloaded, total) => {
+        const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+        setStatus({
+          phase: 'downloading',
+          latestVersion: info.latestVersion,
+          progressPercent: pct,
+          releaseUrl: info.releaseUrl,
+          assetName: info.assetName,
+          assetDownloadUrl: info.assetDownloadUrl,
+          message:
+            pct > 0
+              ? `Downloading Ember Client v${info.latestVersion} update (${pct}%)...`
+              : `Downloading Ember Client v${info.latestVersion} update...`,
+          error: undefined,
+        });
+      },
+    });
+
+    stagedUpdate = {
+      version: info.latestVersion,
+      assetName: info.assetName,
+      assetDownloadUrl: info.assetDownloadUrl,
+      releaseUrl: info.releaseUrl,
+      filePath: destPath,
+      installKind,
+    };
+
+    appendLauncherLog(`Downloaded Ember Client v${info.latestVersion} update to ${destPath}.`);
+    await tryApplyStagedUpdate(false);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    appendLauncherLog(`Auto-update download failed: ${msg}`);
+    setStatus({
+      phase: 'error',
+      latestVersion: info.latestVersion,
+      progressPercent: 0,
+      checkedAt: info.checkedAt,
+      releaseUrl: info.releaseUrl,
+      assetName: info.assetName,
+      assetDownloadUrl: info.assetDownloadUrl,
+      message: `Update v${info.latestVersion} download failed: ${msg}`,
+      error: msg,
+    });
+  }
+
+  return info;
+}
+
+export function triggerUpdateCheck(silent = false): Promise<AppUpdateInfo> {
+  if (activeCheckOrDownload) {
+    return activeCheckOrDownload;
+  }
+  activeCheckOrDownload = runAutomaticCheckAndStage(silent).finally(() => {
+    activeCheckOrDownload = null;
+  });
+  return activeCheckOrDownload;
+}
+
+function cleanupOldTempUpdaters(): void {
+  try {
+    const tmp = os.tmpdir();
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    for (const name of fs.readdirSync(tmp)) {
+      if (name.startsWith('ember-self-update-') || name.startsWith('ember-update-v')) {
+        const full = path.join(tmp, name);
+        try {
+          if (fs.statSync(full).mtimeMs < cutoff) {
+            fs.unlinkSync(full);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Starts the automatic background update manager in the Electron main process.
+ * - Checks for updates on startup (after 3s) and every 15 minutes.
+ * - Silently downloads & installs with zero user input when Minecraft is not running.
+ * - If Minecraft (Java or Bedrock) is running, waits and automatically updates + restarts
+ *   as soon as the user closes Minecraft.
+ */
+export function startAutoUpdateManager(onStatus: (status: AutoUpdateStatus) => void): void {
+  statusListener = onStatus;
+  if (managerStarted) return;
+  managerStarted = true;
+
+  currentStatus = {
+    ...currentStatus,
+    currentVersion: app.getVersion(),
+  };
+
+  cleanupOldTempUpdaters();
+
+  // Immediately react when any Ember Client Java Minecraft process closes
+  onActiveLaunchesChanged((runningCount) => {
+    if (runningCount === 0 && stagedUpdate) {
+      void tryApplyStagedUpdate(true);
+    }
+  });
+
+  // Initial silent check shortly after launch
+  setTimeout(() => {
+    void triggerUpdateCheck(true);
+  }, 3000);
+
+  // Periodic background check while launcher stays open
+  periodicCheckTimer = setInterval(() => {
+    void triggerUpdateCheck(true);
+  }, CHECK_INTERVAL_MS);
+}
+
+export function stopAutoUpdateManager(): void {
+  stopGameExitWatcher();
+  if (periodicCheckTimer) {
+    clearInterval(periodicCheckTimer);
+    periodicCheckTimer = null;
+  }
+}
+
+/**
+ * Direct update trigger (used for manual fallback in dev mode or retry from UI).
+ * Respects Minecraft running state and installs silently with no setup wizard in packaged builds.
+ */
+export async function downloadAndInstallAppUpdate(
+  downloadUrl: string,
+  assetName: string
+): Promise<{ mode: 'restarting' | 'waiting' | 'downloaded'; filePath: string; message: string }> {
+  appendLauncherLog(`Downloading Ember Client update: ${assetName}`);
+  const installKind = detectInstallKind();
+
+  if (installKind !== 'dev-or-manual') {
+    const targetVersion = currentStatus.latestVersion ?? 'latest';
+    const destPath = resolveStageDestination(installKind, targetVersion, assetName);
+    setStatus({
+      phase: 'downloading',
+      latestVersion: currentStatus.latestVersion,
+      progressPercent: 0,
+      assetName,
+      assetDownloadUrl: downloadUrl,
+      message: `Downloading Ember Client update (${assetName})...`,
+      error: undefined,
+    });
+
+    await downloadFileVerified({
+      url: downloadUrl,
+      destination: destPath,
+      onProgress: (downloaded, total) => {
+        const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+        setStatus({
+          phase: 'downloading',
+          progressPercent: pct,
+          message:
+            pct > 0
+              ? `Downloading Ember Client update (${pct}%)...`
+              : `Downloading Ember Client update...`,
+        });
+      },
+    });
+
+    stagedUpdate = {
+      version: targetVersion,
+      assetName,
+      assetDownloadUrl: downloadUrl,
+      releaseUrl: currentStatus.releaseUrl || RELEASES_WEB,
+      filePath: destPath,
+      installKind,
+    };
+
+    const mcRunning = await isAnyMinecraftRunning();
+    void tryApplyStagedUpdate(false);
+
+    if (mcRunning) {
+      return {
+        mode: 'waiting',
+        filePath: destPath,
+        message:
+          'Update downloaded! Ember Client will automatically update and restart as soon as you close Minecraft.',
+      };
+    }
+
     return {
       mode: 'restarting',
-      filePath: appImagePath,
-      message: 'Update downloaded! Restarting into the new Ember Client AppImage...',
+      filePath: destPath,
+      message: 'Update downloaded! Silently updating and restarting Ember Client...',
     };
   }
 
-  // Case 3: Dev mode or non-portable run -> download cleanly into Downloads folder
+  // Dev mode fallback -> download cleanly into Downloads folder
   const downloadsDir = app.getPath('downloads');
   const destPath = path.join(downloadsDir, assetName);
   await downloadFileVerified({ url: downloadUrl, destination: destPath });

@@ -81,6 +81,7 @@ export interface DownloadJob {
   size?: number;
   headers?: Record<string, string>;
   extraAllowedHost?: string;
+  onProgress?: (downloadedBytes: number, totalBytes: number) => void;
 }
 
 export async function downloadFileVerified(
@@ -131,7 +132,25 @@ export async function downloadFileVerified(
       }
 
       const nodeStream = Readable.fromWeb(response.body as unknown as import('node:stream/web').ReadableStream);
+      if (job.onProgress) {
+        const headerLen = parseInt(response.headers.get('content-length') ?? '0', 10) || 0;
+        const totalBytes = headerLen > 0 ? headerLen : job.size ?? 0;
+        let downloadedBytes = 0;
+        let lastReportedAt = 0;
+        nodeStream.on('data', (chunk: Buffer) => {
+          downloadedBytes += chunk.length;
+          const now = Date.now();
+          if (now - lastReportedAt >= 150 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
+            lastReportedAt = now;
+            job.onProgress?.(downloadedBytes, totalBytes);
+          }
+        });
+      }
       await pipeline(nodeStream, fs.createWriteStream(tempPath));
+      if (job.onProgress) {
+        const finalSize = fs.statSync(tempPath).size;
+        job.onProgress(finalSize, job.size && job.size > 0 ? job.size : finalSize);
+      }
 
       if (job.sha512) {
         const actual = await computeFileHash(tempPath, 'sha512');

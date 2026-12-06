@@ -586,3 +586,27 @@ export interface AppUpdateInfo {
   checkedAt: string;
   error?: string;
 }
+
+export type AutoUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'waiting-for-game-exit'
+  | 'installing'
+  | 'available-manual'
+  | 'up-to-date'
+  | 'error';
+
+export interface AutoUpdateStatus {
+  phase: AutoUpdatePhase;
+  currentVersion: string;
+  latestVersion: string | null;
+  progressPercent: number;
+  message: string;
+  releaseUrl: string;
+  assetName: string | null;
+  assetDownloadUrl: string | null;
+  minecraftRunning: boolean;
+  checkedAt: string | null;
+  error?: string;
+}

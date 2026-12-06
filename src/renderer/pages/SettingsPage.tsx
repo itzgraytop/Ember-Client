@@ -10,7 +10,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type {
-  AppUpdateInfo,
+  AutoUpdateStatus,
   JavaRuntimeInfo,
   LauncherSettings,
   Profile,
@@ -45,7 +45,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [saving, setSaving] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<AutoUpdateStatus | null>(null);
 
   const isStudio = showOwnerControls;
 
@@ -61,12 +61,17 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   useEffect(() => {
     void refreshJava();
     window.ember.settings.curseforgeStatus().then((s) => setCfConfigured(s.configured));
+    window.ember.updater.status().then((s) => setUpdateStatus(s)).catch(() => {});
+    const unsubUpdate = window.ember.updater.onStatus((s) => setUpdateStatus(s));
     if (showOwnerControls) {
       window.ember.settings
         .studioTokenStatus()
         .then((s) => setStudioTokenConfigured(s.configured))
         .catch(() => setStudioTokenConfigured(false));
     }
+    return () => {
+      unsubUpdate();
+    };
   }, [showOwnerControls]);
 
   const totalRam = systemInfo?.totalMemoryMb ?? 16384;
@@ -579,24 +584,29 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div className="row-between">
               <div>
                 <div style={{ fontSize: 13, fontWeight: 700 }}>
-                  Ember Client Updates (GitHub Releases)
+                  Ember Client Automatic Updates (GitHub Releases)
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  Installed version: <code>v{systemInfo?.appVersion ?? '0.1.0'}</code> • Checks{' '}
-                  <code>itzgraytop/Ember-Client</code> releases automatically on startup.
+                  Installed version: <code>v{systemInfo?.appVersion ?? '0.1.0'}</code> • Updates
+                  silently with no setup prompts whenever Minecraft is closed, or automatically
+                  after you exit Minecraft.
                 </div>
               </div>
               <button
                 type="button"
                 className="btn btn-sm"
-                disabled={checkingUpdate}
+                disabled={
+                  checkingUpdate ||
+                  updateStatus?.phase === 'downloading' ||
+                  updateStatus?.phase === 'installing'
+                }
                 onClick={async () => {
                   setCheckingUpdate(true);
                   try {
                     const info = await window.ember.updater.check();
-                    setUpdateInfo(info);
                     if (info.error) onNotify(`Update check failed: ${info.error}`);
-                    else if (info.updateAvailable) onNotify(`Update v${info.latestVersion} is available!`);
+                    else if (info.updateAvailable)
+                      onNotify(`Update v${info.latestVersion} detected — handling automatically.`);
                     else onNotify('Ember Client is up to date.');
                   } finally {
                     setCheckingUpdate(false);
@@ -607,50 +617,47 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </button>
             </div>
 
-            {updateInfo && (
+            {updateStatus && updateStatus.phase !== 'idle' && (
               <div
                 className={`banner ${
-                  updateInfo.error
+                  updateStatus.phase === 'error'
                     ? 'banner-danger'
-                    : updateInfo.updateAvailable
+                    : updateStatus.phase === 'downloading' ||
+                        updateStatus.phase === 'waiting-for-game-exit' ||
+                        updateStatus.phase === 'installing' ||
+                        updateStatus.phase === 'available-manual'
                       ? 'banner-success'
                       : ''
                 }`}
               >
-                <div className="row-between" style={{ flex: 1, flexWrap: 'wrap' }}>
-                  <span>
-                    {updateInfo.error
-                      ? `Could not check GitHub Releases: ${updateInfo.error}`
-                      : updateInfo.updateAvailable
-                        ? `New version v${updateInfo.latestVersion} available (${updateInfo.assetName ?? 'GitHub Release'}).`
-                        : updateInfo.latestVersion
-                          ? `You are on the latest release (v${updateInfo.latestVersion}).`
-                          : 'No GitHub Releases published yet.'}
-                  </span>
-                  {updateInfo.updateAvailable && updateInfo.assetDownloadUrl && updateInfo.assetName && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={downloadingUpdate}
-                      onClick={async () => {
-                        setDownloadingUpdate(true);
-                        try {
-                          const res = await window.ember.updater.downloadAndInstall(
-                            updateInfo.assetDownloadUrl!,
-                            updateInfo.assetName!
-                          );
-                          onNotify(res.message);
-                        } catch (err) {
-                          onNotify(err instanceof Error ? err.message : String(err));
-                        } finally {
-                          setDownloadingUpdate(false);
-                        }
-                      }}
-                    >
-                      <Download size={13} />
-                      {downloadingUpdate ? 'Downloading...' : 'Download & Update'}
-                    </button>
-                  )}
+                <div className="row-between" style={{ flex: 1, flexWrap: 'wrap', gap: 8 }}>
+                  <span>{updateStatus.message}</span>
+                  {updateStatus.phase === 'available-manual' &&
+                    updateStatus.assetDownloadUrl &&
+                    updateStatus.assetName && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={downloadingUpdate}
+                        onClick={async () => {
+                          setDownloadingUpdate(true);
+                          try {
+                            const res = await window.ember.updater.downloadAndInstall(
+                              updateStatus.assetDownloadUrl!,
+                              updateStatus.assetName!
+                            );
+                            onNotify(res.message);
+                          } catch (err) {
+                            onNotify(err instanceof Error ? err.message : String(err));
+                          } finally {
+                            setDownloadingUpdate(false);
+                          }
+                        }}
+                      >
+                        <Download size={13} />
+                        {downloadingUpdate ? 'Downloading...' : 'Download Release'}
+                      </button>
+                    )}
                 </div>
               </div>
             )}
