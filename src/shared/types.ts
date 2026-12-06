@@ -570,3 +570,19 @@ export interface BedrockProfile {
   createdAt: string;
   lastPlayedAt: string | null;
 }
+
+// ---------- In-App GitHub Releases Updater ----------
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  releaseUrl: string;
+  assetName: string | null;
+  assetDownloadUrl: string | null;
+  assetSize: number;
+  checkedAt: string;
+  error?: string;
+}

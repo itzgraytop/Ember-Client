@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   Boxes,
   Crown,
+  Download,
+  ExternalLink,
   Home,
   KeyRound,
   Layers,
@@ -10,10 +12,12 @@ import {
   ShoppingBag,
   Sparkles,
   UserCircle2,
+  X,
 } from 'lucide-react';
 import type {
   AppearanceSettings,
   AppMode,
+  AppUpdateInfo,
   CrashAnalysis,
   DownloadProgressEvent,
   GameEdition,
@@ -112,6 +116,9 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [modsInitialQuery, setModsInitialQuery] = useState<string | undefined>(undefined);
   const [studioUnlocked, setStudioUnlocked] = useState(false);
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [updatingApp, setUpdatingApp] = useState(false);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -210,8 +217,20 @@ export default function App() {
       }),
     ];
 
+    const updateTimer = setTimeout(() => {
+      window.ember.updater
+        .check()
+        .then((info) => {
+          if (mounted && info.updateAvailable) setAppUpdate(info);
+        })
+        .catch(() => {
+          // Silent background update check
+        });
+    }, 3500);
+
     return () => {
       mounted = false;
+      clearTimeout(updateTimer);
       for (const u of unsubs) u();
     };
   }, []);
@@ -414,6 +433,74 @@ export default function App() {
         </nav>
 
         <main className="main-content">
+          {appUpdate && appUpdate.updateAvailable && !updateDismissed && (
+            <div
+              className="banner"
+              style={{
+                marginBottom: 14,
+                borderColor: 'var(--accent)',
+                background: 'var(--accent-soft)',
+                color: 'var(--text-primary)',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div className="row" style={{ gap: 10 }}>
+                <Download size={16} color="var(--accent-hover)" />
+                <div>
+                  <strong>Ember Client v{appUpdate.latestVersion} is available!</strong>{' '}
+                  <span style={{ color: 'var(--text-secondary)' }}>
+                    (Current: v{appUpdate.currentVersion})
+                  </span>
+                </div>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                {appUpdate.assetDownloadUrl && appUpdate.assetName && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={updatingApp}
+                    onClick={async () => {
+                      setUpdatingApp(true);
+                      try {
+                        const res = await window.ember.updater.downloadAndInstall(
+                          appUpdate.assetDownloadUrl!,
+                          appUpdate.assetName!
+                        );
+                        notify(res.message);
+                      } catch (err) {
+                        notify(
+                          `Update download failed: ${err instanceof Error ? err.message : String(err)}`
+                        );
+                      } finally {
+                        setUpdatingApp(false);
+                      }
+                    }}
+                  >
+                    <Download size={13} />
+                    {updatingApp ? 'Downloading Update...' : 'Update Now'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void window.ember.system.openExternal(appUpdate.releaseUrl)}
+                >
+                  <ExternalLink size={13} /> GitHub Release
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setUpdateDismissed(true)}
+                  aria-label="Dismiss update banner"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          )}
+
           {settings && nav === 'home' && appMode === 'client' && activeEdition === 'java' && (
             <HomePage
               profiles={profiles}

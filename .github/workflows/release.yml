@@ -1,0 +1,109 @@
+name: Build & Release Ember Client (Windows + Linux)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows Ember Client.exe
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Compile TypeScript & Vite renderer
+        run: npm run build
+
+      - name: Build standalone Windows portable Ember Client.exe
+        run: npx electron-builder --win portable --x64 --config electron-builder-client.yml
+
+      - name: Upload Windows .exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ember-client-windows
+          path: release/portable-client/Ember Client.exe
+
+  build-linux:
+    name: Build Linux Ember-Client.AppImage
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Compile TypeScript & Vite renderer
+        run: npm run build
+
+      - name: Build Linux Ember-Client.AppImage
+        run: npx electron-builder --linux AppImage --x64 --config electron-builder-linux.yml
+
+      - name: Upload Linux AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ember-client-linux
+          path: release/linux/Ember-Client.AppImage
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ember-client-windows
+          path: dist-release
+
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ember-client-linux
+          path: dist-release
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${{ github.event.inputs.tag || 'v0.1.0' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create GitHub Release & upload .exe + .AppImage
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: Ember Client ${{ steps.tag.outputs.name }}
+          generate_release_notes: true
+          files: |
+            dist-release/Ember Client.exe
+            dist-release/Ember-Client.AppImage

@@ -111,6 +111,10 @@ import {
   listBedrockProfiles,
   openMicrosoftStoreForBedrock,
 } from './bedrock/bedrockManager';
+import {
+  checkForAppUpdates,
+  downloadAndInstallAppUpdate,
+} from './updater/githubUpdater';
 
 app.setName('Ember Client');
 
@@ -673,6 +677,12 @@ function registerIpcHandlers(): void {
     if (res.canceled || !res.filePath) return null;
     return backupBedrockWorld(worldPath, res.filePath);
   });
+
+  // ---------- GitHub Releases App Auto-Updater ----------
+  ipcMain.handle('updater:check', () => checkForAppUpdates());
+  ipcMain.handle('updater:downloadAndInstall', (_e, downloadUrl: string, assetName: string) =>
+    downloadAndInstallAppUpdate(downloadUrl, assetName)
+  );
 }
 
 const initialMode = parseModeFromArgv(process.argv, process.execPath);

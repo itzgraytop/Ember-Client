@@ -1,0 +1,22 @@
+appId: com.emberclient.launcher
+productName: Ember Client
+copyright: Copyright © 2026 Ember Client
+directories:
+  output: release/linux
+  buildResources: assets/branding
+files:
+  - dist-main/**/*
+  - dist-renderer/**/*
+  - assets/branding/**/*
+  - package.json
+extraResources:
+  - from: assets/branding
+    to: assets/branding
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  icon: assets/branding/icon-512.png
+  category: Game
+  artifactName: "Ember-Client.AppImage"

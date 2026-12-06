@@ -9,7 +9,13 @@ import {
   Save,
   ShieldCheck,
 } from 'lucide-react';
-import type { JavaRuntimeInfo, LauncherSettings, Profile, SystemInfo } from '../../shared/types';
+import type {
+  AppUpdateInfo,
+  JavaRuntimeInfo,
+  LauncherSettings,
+  Profile,
+  SystemInfo,
+} from '../../shared/types';
 import { DEFAULT_JVM_ARGS } from '../../shared/defaults';
 
 interface SettingsPageProps {
@@ -37,6 +43,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [studioTokenConfigured, setStudioTokenConfigured] = useState(false);
   const [studioTokenInput, setStudioTokenInput] = useState('');
   const [saving, setSaving] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
 
   const isStudio = showOwnerControls;
 
@@ -564,6 +573,87 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             <div>
               Access tokens, authorization codes, and API keys are always redacted from logs and stored exclusively via OS-level credential encryption.
             </div>
+          </div>
+
+          <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-color)' }} className="stack">
+            <div className="row-between">
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  Ember Client Updates (GitHub Releases)
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Installed version: <code>v{systemInfo?.appVersion ?? '0.1.0'}</code> • Checks{' '}
+                  <code>itzgraytop/Ember-Client</code> releases automatically on startup.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={checkingUpdate}
+                onClick={async () => {
+                  setCheckingUpdate(true);
+                  try {
+                    const info = await window.ember.updater.check();
+                    setUpdateInfo(info);
+                    if (info.error) onNotify(`Update check failed: ${info.error}`);
+                    else if (info.updateAvailable) onNotify(`Update v${info.latestVersion} is available!`);
+                    else onNotify('Ember Client is up to date.');
+                  } finally {
+                    setCheckingUpdate(false);
+                  }
+                }}
+              >
+                {checkingUpdate ? 'Checking...' : 'Check for Updates'}
+              </button>
+            </div>
+
+            {updateInfo && (
+              <div
+                className={`banner ${
+                  updateInfo.error
+                    ? 'banner-danger'
+                    : updateInfo.updateAvailable
+                      ? 'banner-success'
+                      : ''
+                }`}
+              >
+                <div className="row-between" style={{ flex: 1, flexWrap: 'wrap' }}>
+                  <span>
+                    {updateInfo.error
+                      ? `Could not check GitHub Releases: ${updateInfo.error}`
+                      : updateInfo.updateAvailable
+                        ? `New version v${updateInfo.latestVersion} available (${updateInfo.assetName ?? 'GitHub Release'}).`
+                        : updateInfo.latestVersion
+                          ? `You are on the latest release (v${updateInfo.latestVersion}).`
+                          : 'No GitHub Releases published yet.'}
+                  </span>
+                  {updateInfo.updateAvailable && updateInfo.assetDownloadUrl && updateInfo.assetName && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={downloadingUpdate}
+                      onClick={async () => {
+                        setDownloadingUpdate(true);
+                        try {
+                          const res = await window.ember.updater.downloadAndInstall(
+                            updateInfo.assetDownloadUrl!,
+                            updateInfo.assetName!
+                          );
+                          onNotify(res.message);
+                        } catch (err) {
+                          onNotify(err instanceof Error ? err.message : String(err));
+                        } finally {
+                          setDownloadingUpdate(false);
+                        }
+                      }}
+                    >
+                      <Download size={13} />
+                      {downloadingUpdate ? 'Downloading...' : 'Download & Update'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>
