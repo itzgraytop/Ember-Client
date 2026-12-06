@@ -17,6 +17,7 @@ import type {
 import {
   appendLauncherLog,
   getAppPaths,
+  getEffectiveBackendUrl,
   isStudioAdminTokenConfigured,
   loadLauncherSettings,
   saveLauncherSettings,
@@ -118,6 +119,22 @@ import {
   stopAutoUpdateManager,
   triggerUpdateCheck,
 } from './updater/githubUpdater';
+import {
+  createGroupChannel,
+  deleteChannelMessage,
+  getChannelMessages,
+  getSocialState,
+  openDmChannel,
+  removeFriend,
+  respondFriendRequest,
+  sendChannelMessage,
+  sendFriendRequest,
+  sendSocialHeartbeat,
+  sendTypingIndicator,
+  setMessagePinned,
+  toggleMessageReaction,
+  updateGroupMember,
+} from './social/socialService';
 
 app.setName('Ember Client');
 
@@ -298,6 +315,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('settings:save', (_e, next: LauncherSettings) => {
     const saved = saveLauncherSettings(next);
     broadcastToAll('store:updated', true);
+    broadcastToAll('social:event', { event: 'social:updated', type: 'settings_changed' });
+    restartLiveEventStream();
     return saved;
   });
   ipcMain.handle('secrets:curseforgeStatus', () => ({ configured: isCurseForgeConfigured() }));
@@ -687,6 +706,227 @@ function registerIpcHandlers(): void {
   ipcMain.handle('updater:downloadAndInstall', (_e, downloadUrl: string, assetName: string) =>
     downloadAndInstallAppUpdate(downloadUrl, assetName)
   );
+
+  // ---------- Ember Social Hub (Satellite-Style) ----------
+  ipcMain.handle('social:getState', (_e, uuid: string) => getSocialState(uuid));
+  ipcMain.handle(
+    'social:heartbeat',
+    (
+      _e,
+      params: {
+        uuid: string;
+        username: string;
+        status: 'online' | 'in-game' | 'away' | 'offline';
+        activity: string;
+        edition?: 'java' | 'bedrock';
+        mcVersion?: string;
+      }
+    ) => sendSocialHeartbeat(params)
+  );
+  ipcMain.handle(
+    'social:sendFriendRequest',
+    (_e, params: { fromUuid: string; fromUsername: string; targetQuery: string }) =>
+      sendFriendRequest(params)
+  );
+  ipcMain.handle(
+    'social:respondFriendRequest',
+    (_e, params: { uuid: string; username: string; requestId: string; accept: boolean }) =>
+      respondFriendRequest(params)
+  );
+  ipcMain.handle('social:removeFriend', (_e, myUuid: string, friendUuid: string) =>
+    removeFriend(myUuid, friendUuid)
+  );
+  ipcMain.handle(
+    'social:openDm',
+    (_e, params: { uuid: string; username: string; targetUuid: string; targetUsername: string }) =>
+      openDmChannel(params)
+  );
+  ipcMain.handle(
+    'social:createGroup',
+    (_e, params: { uuid: string; username: string; name: string; memberUuids: string[] }) =>
+      createGroupChannel(params)
+  );
+  ipcMain.handle(
+    'social:updateGroupMember',
+    (
+      _e,
+      params: { channelId: string; uuid: string; targetUuid?: string; action: 'add' | 'remove' | 'leave' }
+    ) => updateGroupMember(params)
+  );
+  ipcMain.handle('social:getMessages', (_e, channelId: string, uuid: string) =>
+    getChannelMessages(channelId, uuid)
+  );
+  ipcMain.handle(
+    'social:sendMessage',
+    (
+      _e,
+      params: {
+        channelId: string;
+        uuid: string;
+        username: string;
+        content: string;
+        attachmentDataUrl?: string | null;
+        attachmentName?: string | null;
+      }
+    ) => sendChannelMessage(params)
+  );
+  ipcMain.handle(
+    'social:typing',
+    (_e, params: { channelId: string; uuid: string; username: string }) =>
+      sendTypingIndicator(params)
+  );
+  ipcMain.handle(
+    'social:pinMessage',
+    (_e, params: { channelId: string; messageId: string; uuid: string; pinned: boolean }) =>
+      setMessagePinned(params)
+  );
+  ipcMain.handle(
+    'social:reactMessage',
+    (_e, params: { channelId: string; messageId: string; uuid: string; emoji: string }) =>
+      toggleMessageReaction(params)
+  );
+  ipcMain.handle(
+    'social:deleteMessage',
+    (_e, params: { channelId: string; messageId: string; uuid: string }) =>
+      deleteChannelMessage(params)
+  );
+}
+
+// ---------- Real-time SSE Stream & Presence Heartbeat ----------
+let sseAbortController: AbortController | null = null;
+let sseReconnectTimer: NodeJS.Timeout | null = null;
+let sseStopped = false;
+
+function stopLiveEventStream(): void {
+  sseStopped = true;
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+  if (sseAbortController) {
+    sseAbortController.abort();
+    sseAbortController = null;
+  }
+}
+
+function restartLiveEventStream(): void {
+  if (sseReconnectTimer) {
+    clearTimeout(sseReconnectTimer);
+    sseReconnectTimer = null;
+  }
+  if (sseAbortController) {
+    sseAbortController.abort();
+    sseAbortController = null;
+  }
+  sseStopped = false;
+  void connectLiveEventStream();
+}
+
+async function connectLiveEventStream(): Promise<void> {
+  if (sseStopped) return;
+  const backendUrl = getEffectiveBackendUrl();
+  if (!backendUrl) {
+    sseReconnectTimer = setTimeout(() => void connectLiveEventStream(), 10000);
+    return;
+  }
+
+  const controller = new AbortController();
+  sseAbortController = controller;
+
+  try {
+    const accounts = listAccounts();
+    const activeAcc = accounts.find((a) => a.isActive) ?? accounts[0];
+    const query = activeAcc ? `?uuid=${encodeURIComponent(activeAcc.id)}` : '';
+    const res = await fetch(`${backendUrl}/api/v1/events${query}`, {
+      headers: { Accept: 'text/event-stream', 'User-Agent': 'EmberClient/0.1.0' },
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`SSE HTTP ${res.status}`);
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let currentEvent = 'message';
+
+    while (!sseStopped) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx = buffer.indexOf('\n\n');
+      while (sepIdx >= 0) {
+        const block = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        currentEvent = 'message';
+        let dataLine = '';
+        for (const rawLine of block.split(/\r?\n/)) {
+          if (rawLine.startsWith('event:')) {
+            currentEvent = rawLine.slice(6).trim();
+          } else if (rawLine.startsWith('data:')) {
+            dataLine += rawLine.slice(5).trim();
+          }
+        }
+        if (currentEvent === 'store:updated' || currentEvent === 'capes:updated') {
+          broadcastToAll('store:updated', true);
+        } else if (
+          currentEvent === 'social:updated' ||
+          currentEvent === 'social:typing' ||
+          currentEvent === 'social:presence'
+        ) {
+          let payload: Record<string, unknown> = {};
+          try {
+            if (dataLine) payload = JSON.parse(dataLine) as Record<string, unknown>;
+          } catch {
+            // ignore
+          }
+          broadcastToAll('social:event', { event: currentEvent, ...payload });
+        }
+        sepIdx = buffer.indexOf('\n\n');
+      }
+    }
+  } catch {
+    // Reconnect automatically after brief backoff
+  } finally {
+    if (sseAbortController === controller) {
+      sseAbortController = null;
+    }
+    if (!sseStopped) {
+      sseReconnectTimer = setTimeout(() => void connectLiveEventStream(), 5000);
+    }
+  }
+}
+
+async function publishPresenceHeartbeat(): Promise<void> {
+  const backendUrl = getEffectiveBackendUrl();
+  if (!backendUrl) return;
+  const accounts = listAccounts();
+  const activeAcc = accounts.find((a) => a.isActive) ?? accounts[0];
+  if (!activeAcc) return;
+
+  const settings = loadLauncherSettings();
+  const runningIds = getRunningProfileIds();
+  let status: 'online' | 'in-game' = 'online';
+  let activity = 'In Ember Launcher';
+  let mcVersion: string | undefined;
+
+  if (runningIds.length > 0) {
+    const runningProf = getProfileById(runningIds[0]);
+    status = 'in-game';
+    mcVersion = runningProf?.minecraftVersion;
+    activity = runningProf
+      ? `Playing ${runningProf.name} (${runningProf.minecraftVersion} ${runningProf.loader})`
+      : 'Playing Minecraft';
+  }
+
+  await sendSocialHeartbeat({
+    uuid: activeAcc.id,
+    username: activeAcc.username,
+    status,
+    activity,
+    edition: settings.activeEdition,
+    mcVersion,
+  });
 }
 
 const initialMode = parseModeFromArgv(process.argv, process.execPath);
@@ -734,8 +974,13 @@ if (!gotSingleInstanceLock) {
       }
     }
 
-    // Lightweight background auto-sync poller for remote HTTPS Store & Capes backend
-    // so friends running Ember Client.exe automatically get new capes & cosmetics every 15s!
+    // Real-time SSE stream for instant Store, Capes & Social updates + 15s fallback poller
+    void connectLiveEventStream();
+    void publishPresenceHeartbeat();
+    setInterval(() => {
+      void publishPresenceHeartbeat();
+    }, 30000);
+
     let lastRemoteRev: string | null = null;
     const pollRemoteSync = async () => {
       const rev = await fetchRemoteSyncRevision();
@@ -751,6 +996,7 @@ if (!gotSingleInstanceLock) {
 
     app.on('browser-window-focus', () => {
       void pollRemoteSync();
+      void publishPresenceHeartbeat();
     });
 
     app.on('activate', () => {
@@ -761,6 +1007,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    stopLiveEventStream();
     stopAutoUpdateManager();
   });
 

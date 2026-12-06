@@ -15,7 +15,7 @@ import {
   readJsonFile,
   writeJsonAtomic,
 } from '../storage';
-import { getEquippedStoreCapesForMirror } from '../cosmetics/cosmeticsService';
+import { getEquippedStoreCapesForMirror, getStoreState } from '../cosmetics/cosmeticsService';
 
 const MAX_CAPE_BYTES = 2 * 1024 * 1024; // 2 MB
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -459,16 +459,56 @@ export async function setCapeOptIn(params: {
 }
 
 /**
- * Exports active local cape assignments & PNG files into the launched profile's
- * config directory so the in-game Ember Client mod can render assigned capes locally
- * without overwriting official Mojang capes.
+ * Exports active cape assignments & equipped Store Capes (from the remote backend if connected,
+ * otherwise from local storage) into the launched profile's config directory so the in-game
+ * Ember Client mod can render capes without overwriting official Mojang capes.
  */
-export function exportCapeMirrorForGame(gameDirectory: string): void {
-  const db = loadLocalDb();
+export async function exportCapeMirrorForGame(gameDirectory: string): Promise<void> {
   const capesOutDir = path.join(gameDirectory, 'config', 'ember-capes');
   fs.mkdirSync(capesOutDir, { recursive: true });
 
   const mapping: Record<string, { capeFile: string; capeName: string }> = {};
+  const remoteUrl = getRemoteBackendUrl();
+
+  if (remoteUrl) {
+    try {
+      const [capeState, storeState] = await Promise.all([getCapeServiceState(), getStoreState()]);
+
+      for (const assignment of capeState.assignments) {
+        if (!assignment.optedIn || !assignment.capeId) continue;
+        const cape = capeState.capes.find((c) => c.id === assignment.capeId);
+        if (!cape?.dataUrl) continue;
+        const b64 = cape.dataUrl.replace(/^data:image\/png;base64,/, '');
+        const fileName = `${cape.id}.png`;
+        fs.writeFileSync(path.join(capesOutDir, fileName), Buffer.from(b64, 'base64'));
+        mapping[assignment.uuid] = { capeFile: fileName, capeName: cape.name };
+      }
+
+      for (const inv of storeState.inventories) {
+        if (!inv.optedIn) continue;
+        const equippedCapeId = inv.equipped?.cape;
+        if (!equippedCapeId || !inv.ownedItemIds.includes(equippedCapeId)) continue;
+        const item = storeState.items.find((i) => i.id === equippedCapeId && i.category === 'cape');
+        if (!item?.textureDataUrl) continue;
+        const b64 = item.textureDataUrl.replace(/^data:image\/png;base64,/, '');
+        const fileName = `store-${item.id}.png`;
+        fs.writeFileSync(path.join(capesOutDir, fileName), Buffer.from(b64, 'base64'));
+        mapping[inv.uuid] = { capeFile: fileName, capeName: item.name };
+      }
+
+      writeJsonAtomic(path.join(gameDirectory, 'config', 'ember-capes.json'), {
+        generatedAt: new Date().toISOString(),
+        respectMojangCapes: true,
+        backendUrl: remoteUrl,
+        assignments: mapping,
+      });
+      return;
+    } catch {
+      // Fall back to local mirror below if remote server is temporarily unreachable
+    }
+  }
+
+  const db = loadLocalDb();
   for (const assignment of db.assignments) {
     if (!assignment.optedIn || !assignment.capeId) continue;
     const cape = db.capes.find((c) => c.id === assignment.capeId);

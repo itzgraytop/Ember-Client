@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Edit3,
   Eye,
@@ -211,6 +212,34 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
           OWNER / DEV APP • {state?.items.filter((i) => i.published).length ?? 0} Live Store Items
         </span>
       </div>
+
+      {state && state.mode === 'remote' && state.connected && (
+        <div className="banner banner-success">
+          <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>
+            <strong>Live Sync Connected:</strong> Publishing directly to{' '}
+            <code>{state.backendUrl}</code>. Additions, edits, removals, and grants update automatically for all Ember Client users within 15 seconds.
+          </div>
+        </div>
+      )}
+
+      {state && state.mode === 'remote' && !state.connected && (
+        <div className="banner banner-danger">
+          <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>
+            <strong>Remote Store Unreachable:</strong> {state.statusMessage}
+          </div>
+        </div>
+      )}
+
+      {state && state.mode === 'local-dev' && (
+        <div className="banner banner-warning">
+          <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>
+            <strong>Local Store Mode (This PC Only):</strong> Changes made here will <strong>not</strong> sync to other people until you configure your hosted backend URL and Admin Token in <strong>Settings</strong>.
+          </div>
+        </div>
+      )}
 
       {/* Create / Edit Item Form + Live 3D Preview */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: 16, alignItems: 'start' }}>

@@ -5,13 +5,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = Number(process.env.PORT || 8787);
+const PORT = Number(process.env.PORT || process.env.SERVER_PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'capes-db.json');
 const STORE_DB_FILE = path.join(DATA_DIR, 'store-db.json');
+const SOCIAL_DB_FILE = path.join(DATA_DIR, 'social-db.json');
 const META_FILE = path.join(DATA_DIR, 'sync-meta.json');
-const ADMIN_TOKEN = process.env.EMBER_CAPE_ADMIN_TOKEN || '';
+const ADMIN_TOKEN = (process.env.EMBER_CAPE_ADMIN_TOKEN || '').trim();
+
+const ENABLE_STORE = (process.env.ENABLE_STORE ?? '1') !== '0';
+const ENABLE_CAPES = (process.env.ENABLE_CAPES ?? '1') !== '0';
+const ENABLE_SOCIAL = (process.env.ENABLE_SOCIAL ?? '1') !== '0';
+const ENABLE_GLOBAL_CHAT = (process.env.ENABLE_GLOBAL_CHAT ?? '1') !== '0';
+const MAX_GROUP_MEMBERS = Math.max(2, Math.min(64, Number(process.env.MAX_GROUP_MEMBERS || 24)));
+const MAX_UPLOAD_MB = Math.max(2, Math.min(20, Number(process.env.MAX_UPLOAD_MB || 6)));
+const MAX_BODY_BYTES = MAX_UPLOAD_MB * 1024 * 1024;
+const CORS_ORIGIN = (process.env.CORS_ORIGIN || '*').trim();
+const PRESENCE_TIMEOUT_MS = 90_000;
+const TYPING_TTL_MS = 5_000;
+const MAX_MESSAGES_PER_CHANNEL = 200;
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const ALLOWED_DIMS = [
@@ -24,19 +37,68 @@ const ALLOWED_DIMS = [
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
-function loadMeta() {
-  if (!fs.existsSync(META_FILE)) return { revision: 1, updatedAt: new Date().toISOString() };
-  try {
-    return JSON.parse(fs.readFileSync(META_FILE, 'utf-8'));
-  } catch {
-    return { revision: 1, updatedAt: new Date().toISOString() };
+// ---------- Real-time SSE clients & typing state ----------
+const sseClients = new Set();
+const typingByChannel = new Map(); // channelId -> Map<uuid, { uuid, username, expiresAt }>
+
+function broadcastEvent(eventName, payload) {
+  const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.res.write(frame);
+    } catch {
+      sseClients.delete(client);
+    }
   }
 }
 
-function bumpRevision() {
+setInterval(() => {
+  for (const client of sseClients) {
+    try {
+      client.res.write(': keepalive\n\n');
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}, 25_000).unref();
+
+// ---------- Persistence Helpers ----------
+function writeJsonAtomic(filePath, obj) {
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), 'utf-8');
+  fs.renameSync(tmp, filePath);
+}
+
+function loadMeta() {
+  if (!fs.existsSync(META_FILE)) {
+    return { revision: 1, socialRevision: 1, updatedAt: new Date().toISOString() };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(META_FILE, 'utf-8'));
+    return {
+      revision: Number(parsed.revision) || 1,
+      socialRevision: Number(parsed.socialRevision) || 1,
+      updatedAt: parsed.updatedAt || new Date().toISOString(),
+    };
+  } catch {
+    return { revision: 1, socialRevision: 1, updatedAt: new Date().toISOString() };
+  }
+}
+
+function bumpRevision(kind = 'store') {
   const meta = loadMeta();
-  const next = { revision: (Number(meta.revision) || 0) + 1, updatedAt: new Date().toISOString() };
-  fs.writeFileSync(META_FILE, JSON.stringify(next, null, 2), 'utf-8');
+  const next = {
+    revision: kind === 'social' ? meta.revision : meta.revision + 1,
+    socialRevision: kind === 'social' ? meta.socialRevision + 1 : meta.socialRevision,
+    updatedAt: new Date().toISOString(),
+  };
+  writeJsonAtomic(META_FILE, next);
+  if (kind === 'store') {
+    broadcastEvent('store:updated', { revision: next.revision });
+  } else if (kind === 'capes') {
+    broadcastEvent('capes:updated', { revision: next.revision });
+    broadcastEvent('store:updated', { revision: next.revision });
+  }
   return next;
 }
 
@@ -50,10 +112,8 @@ function loadDb() {
 }
 
 function saveDb(db) {
-  const tmp = `${DB_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf-8');
-  fs.renameSync(tmp, DB_FILE);
-  bumpRevision();
+  writeJsonAtomic(DB_FILE, db);
+  bumpRevision('capes');
 }
 
 function loadStoreDb() {
@@ -66,14 +126,130 @@ function loadStoreDb() {
 }
 
 function saveStoreDb(db) {
-  const tmp = `${STORE_DB_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf-8');
-  fs.renameSync(tmp, STORE_DB_FILE);
-  bumpRevision();
+  writeJsonAtomic(STORE_DB_FILE, db);
+  bumpRevision('store');
+}
+
+function createInitialSocialDb() {
+  const now = new Date().toISOString();
+  return {
+    users: {},
+    friendships: [],
+    channels: [
+      {
+        id: 'ember-lounge',
+        type: 'global',
+        name: 'Ember Lounge',
+        memberUuids: [],
+        createdAt: now,
+        updatedAt: now,
+        pinnedMessageIds: [],
+      },
+    ],
+    messages: {
+      'ember-lounge': [
+        {
+          id: 'welcome-lounge',
+          channelId: 'ember-lounge',
+          authorUuid: '00000000000000000000000000000000',
+          authorUsername: 'Ember System',
+          content:
+            'Welcome to Ember Social! Add friends, create group chats (up to 24 players), share screenshots/GIFs, and pin important coordinates or server IPs.',
+          attachmentDataUrl: null,
+          attachmentName: null,
+          reactions: {},
+          pinned: true,
+          createdAt: now,
+        },
+      ],
+    },
+  };
+}
+
+function loadSocialDb() {
+  if (!fs.existsSync(SOCIAL_DB_FILE)) {
+    const initial = createInitialSocialDb();
+    writeJsonAtomic(SOCIAL_DB_FILE, initial);
+    return initial;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(SOCIAL_DB_FILE, 'utf-8'));
+    if (!parsed.users) parsed.users = {};
+    if (!Array.isArray(parsed.friendships)) parsed.friendships = [];
+    if (!Array.isArray(parsed.channels)) parsed.channels = [];
+    if (!parsed.messages) parsed.messages = {};
+    if (!parsed.channels.some((c) => c.id === 'ember-lounge')) {
+      const now = new Date().toISOString();
+      parsed.channels.unshift({
+        id: 'ember-lounge',
+        type: 'global',
+        name: 'Ember Lounge',
+        memberUuids: [],
+        createdAt: now,
+        updatedAt: now,
+        pinnedMessageIds: [],
+      });
+    }
+    return parsed;
+  } catch {
+    return createInitialSocialDb();
+  }
+}
+
+function saveSocialDb(db, eventPayload = null) {
+  writeJsonAtomic(SOCIAL_DB_FILE, db);
+  const meta = bumpRevision('social');
+  if (eventPayload) {
+    broadcastEvent('social:updated', { ...eventPayload, socialRevision: meta.socialRevision });
+  }
+}
+
+function normalizeUuid(raw) {
+  return String(raw || '').replace(/-/g, '').toLowerCase().trim();
+}
+
+function isValidUuid(clean) {
+  return /^[0-9a-f]{32}$/.test(clean) || /^local-[a-z0-9_-]{3,40}$/.test(clean);
+}
+
+function getEffectivePresence(user) {
+  if (!user) return { status: 'offline', activity: '', online: false };
+  const age = Date.now() - Date.parse(user.lastSeenAt || '0');
+  if (age > PRESENCE_TIMEOUT_MS || user.status === 'offline') {
+    return { status: 'offline', activity: '', online: false };
+  }
+  return {
+    status: user.status || 'online',
+    activity: user.activity || '',
+    online: true,
+  };
+}
+
+function getOnlineUserCount(socialDb) {
+  let count = 0;
+  for (const user of Object.values(socialDb.users || {})) {
+    if (getEffectivePresence(user).online) count++;
+  }
+  return count;
+}
+
+function getActiveTypers(channelId) {
+  const map = typingByChannel.get(channelId);
+  if (!map) return [];
+  const now = Date.now();
+  const active = [];
+  for (const [uuid, entry] of map.entries()) {
+    if (entry.expiresAt <= now) {
+      map.delete(uuid);
+    } else {
+      active.push({ uuid: entry.uuid, username: entry.username, expiresAt: entry.expiresAt });
+    }
+  }
+  return active;
 }
 
 function getOrCreateInv(db, uuid, username) {
-  const clean = String(uuid || '').replace(/-/g, '').toLowerCase();
+  const clean = normalizeUuid(uuid);
   let inv = db.inventories.find((i) => i.uuid === clean);
   if (!inv) {
     inv = {
@@ -91,11 +267,24 @@ function getOrCreateInv(db, uuid, username) {
   return inv;
 }
 
+function baseHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (CORS_ORIGIN) {
+    headers['Access-Control-Allow-Origin'] = CORS_ORIGIN;
+    headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
+    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, Accept';
+  }
+  return headers;
+}
+
 function sendJson(res, status, body) {
-  res.writeHead(status, {
-    'Content-Type': 'application/json',
-    'Cache-Control': 'no-store',
-  });
+  res.writeHead(
+    status,
+    baseHeaders({
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+    })
+  );
   res.end(JSON.stringify(body));
 }
 
@@ -104,36 +293,290 @@ async function readJsonBody(req) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 4 * 1024 * 1024) throw new Error('Payload too large');
+    if (total > MAX_BODY_BYTES) throw new Error(`Payload too large (max ${MAX_UPLOAD_MB} MB)`);
     chunks.push(chunk);
   }
   const text = Buffer.concat(chunks).toString('utf-8');
   return text ? JSON.parse(text) : {};
 }
 
-function requireAdminIfConfigured(req, res) {
+function isAdminRequest(req) {
   if (!ADMIN_TOKEN) return true;
   const auth = req.headers.authorization || '';
-  if (auth === `Bearer ${ADMIN_TOKEN}`) return true;
+  return auth === `Bearer ${ADMIN_TOKEN}`;
+}
+
+function requireAdminIfConfigured(req, res) {
+  if (isAdminRequest(req)) return true;
   sendJson(res, 401, { error: 'Owner Studio admin bearer token required.' });
   return false;
 }
 
+function canAccessChannel(channel, uuid) {
+  if (!channel) return false;
+  if (channel.type === 'global') return ENABLE_GLOBAL_CHAT;
+  return Array.isArray(channel.memberUuids) && channel.memberUuids.includes(uuid);
+}
+
+async function resolvePlayerTarget(socialDb, rawQuery) {
+  const query = String(rawQuery || '').trim();
+  if (!query) throw new Error('Enter a Minecraft username or UUID.');
+
+  const cleanUuid = normalizeUuid(query);
+  if (/^[0-9a-f]{32}$/.test(cleanUuid)) {
+    const known = socialDb.users[cleanUuid];
+    if (known) return { uuid: known.uuid, username: known.username };
+    const res = await fetch(`https://sessionserver.mojang.com/session/minecraft/profile/${cleanUuid}`, {
+      headers: { 'User-Agent': 'EmberBackend/2.0' },
+    });
+    if (!res.ok) throw new Error(`No Minecraft player found for UUID ${query}.`);
+    const data = await res.json();
+    return { uuid: normalizeUuid(data.id), username: data.name };
+  }
+
+  // First check known Ember Social users (case-insensitive username match)
+  const localMatch = Object.values(socialDb.users).find(
+    (u) => u.username && u.username.toLowerCase() === query.toLowerCase()
+  );
+  if (localMatch) {
+    return { uuid: localMatch.uuid, username: localMatch.username };
+  }
+
+  // Fallback: Mojang username lookup
+  if (!/^[a-zA-Z0-9_]{3,16}$/.test(query)) {
+    throw new Error('Enter a valid Minecraft username (3-16 chars) or 32-char UUID.');
+  }
+  const res = await fetch(`https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(query)}`, {
+    headers: { 'User-Agent': 'EmberBackend/2.0' },
+  });
+  if (res.status === 204 || res.status === 404) {
+    throw new Error(`Minecraft player "${query}" was not found.`);
+  }
+  if (!res.ok) {
+    throw new Error(`Mojang lookup failed (HTTP ${res.status}).`);
+  }
+  const data = await res.json();
+  return { uuid: normalizeUuid(data.id), username: data.name };
+}
+
+function ensureDmChannel(socialDb, uuidA, nameA, uuidB, nameB) {
+  const pair = [uuidA, uuidB].sort();
+  let ch = socialDb.channels.find(
+    (c) =>
+      c.type === 'dm' &&
+      Array.isArray(c.memberUuids) &&
+      c.memberUuids.length === 2 &&
+      c.memberUuids[0] === pair[0] &&
+      c.memberUuids[1] === pair[1]
+  );
+  if (!ch) {
+    const now = new Date().toISOString();
+    ch = {
+      id: `dm-${pair[0].slice(0, 8)}-${pair[1].slice(0, 8)}`,
+      type: 'dm',
+      name: `${nameA} & ${nameB}`,
+      memberUuids: pair,
+      createdAt: now,
+      updatedAt: now,
+      pinnedMessageIds: [],
+    };
+    socialDb.channels.push(ch);
+    if (!socialDb.messages[ch.id]) socialDb.messages[ch.id] = [];
+  }
+  return ch;
+}
+
+function buildSocialStateForUser(socialDb, uuid) {
+  const clean = normalizeUuid(uuid);
+  const friends = [];
+  const incomingRequests = [];
+  const outgoingRequests = [];
+
+  for (const f of socialDb.friendships) {
+    if (f.status === 'accepted') {
+      if (f.fromUuid === clean || f.toUuid === clean) {
+        const friendUuid = f.fromUuid === clean ? f.toUuid : f.fromUuid;
+        const fallbackName = f.fromUuid === clean ? f.toUsername : f.fromUsername;
+        const user = socialDb.users[friendUuid];
+        const pres = getEffectivePresence(user);
+        friends.push({
+          uuid: friendUuid,
+          username: user?.username || fallbackName || friendUuid,
+          status: pres.status,
+          activity: pres.activity,
+          edition: user?.edition || null,
+          mcVersion: user?.mcVersion || null,
+          serverAddress: user?.serverAddress || null,
+          lastSeenAt: user?.lastSeenAt || null,
+          since: f.updatedAt || f.createdAt,
+        });
+      }
+    } else if (f.status === 'pending') {
+      if (f.toUuid === clean) {
+        incomingRequests.push({
+          id: f.id,
+          fromUuid: f.fromUuid,
+          fromUsername: socialDb.users[f.fromUuid]?.username || f.fromUsername,
+          createdAt: f.createdAt,
+        });
+      } else if (f.fromUuid === clean) {
+        outgoingRequests.push({
+          id: f.id,
+          toUuid: f.toUuid,
+          toUsername: socialDb.users[f.toUuid]?.username || f.toUsername,
+          createdAt: f.createdAt,
+        });
+      }
+    }
+  }
+
+  friends.sort((a, b) => {
+    const rank = (s) => (s === 'in-game' ? 0 : s === 'online' ? 1 : s === 'away' ? 2 : 3);
+    const diff = rank(a.status) - rank(b.status);
+    return diff !== 0 ? diff : a.username.localeCompare(b.username);
+  });
+
+  const visibleChannels = socialDb.channels
+    .filter((c) => canAccessChannel(c, clean))
+    .map((c) => {
+      const msgs = socialDb.messages[c.id] || [];
+      const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+      let displayName = c.name;
+      let peerUuid = null;
+      let peerStatus = null;
+      if (c.type === 'dm') {
+        peerUuid = c.memberUuids.find((u) => u !== clean) || clean;
+        const peerUser = socialDb.users[peerUuid];
+        const friendMatch = friends.find((f) => f.uuid === peerUuid);
+        displayName = peerUser?.username || friendMatch?.username || c.name;
+        peerStatus = getEffectivePresence(peerUser).status;
+      }
+      const members = (c.memberUuids || []).map((mu) => ({
+        uuid: mu,
+        username: socialDb.users[mu]?.username || mu.slice(0, 8),
+        status: getEffectivePresence(socialDb.users[mu]).status,
+      }));
+      return {
+        id: c.id,
+        type: c.type,
+        name: displayName,
+        ownerUuid: c.ownerUuid || null,
+        peerUuid,
+        peerStatus,
+        members,
+        memberCount: c.type === 'global' ? getOnlineUserCount(socialDb) : c.memberUuids.length,
+        pinnedCount: msgs.filter((m) => m.pinned).length,
+        lastMessageAt: last?.createdAt || c.updatedAt,
+        lastMessagePreview: last
+          ? `${last.authorUsername}: ${last.content || (last.attachmentDataUrl ? '[Image]' : '')}`.slice(0, 80)
+          : '',
+        activeTypers: getActiveTypers(c.id).filter((t) => t.uuid !== clean),
+      };
+    })
+    .sort((a, b) => {
+      if (a.type === 'global' && b.type !== 'global') return -1;
+      if (b.type === 'global' && a.type !== 'global') return 1;
+      return Date.parse(b.lastMessageAt || '0') - Date.parse(a.lastMessageAt || '0');
+    });
+
+  const meUser = socialDb.users[clean] || null;
+  const mePres = getEffectivePresence(meUser);
+
+  return {
+    enabled: ENABLE_SOCIAL,
+    globalChatEnabled: ENABLE_GLOBAL_CHAT,
+    maxGroupMembers: MAX_GROUP_MEMBERS,
+    onlineCount: getOnlineUserCount(socialDb),
+    me: meUser
+      ? {
+          uuid: meUser.uuid,
+          username: meUser.username,
+          status: mePres.status,
+          activity: mePres.activity,
+        }
+      : null,
+    friends,
+    incomingRequests,
+    outgoingRequests,
+    channels: visibleChannels,
+  };
+}
+
+// ---------- HTTP Server ----------
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url || '/', `http://localhost:${PORT}`);
     const pathname = url.pathname;
     const method = req.method || 'GET';
 
-    // Health check & lightweight live auto-sync version endpoint
-    if (method === 'GET' && pathname === '/health') {
-      return sendJson(res, 200, { ok: true, service: 'ember-store-and-capes' });
+    if (method === 'OPTIONS') {
+      res.writeHead(204, baseHeaders());
+      res.end();
+      return;
     }
+
+    // ---------- Health, Version & Live SSE Events ----------
+    if (method === 'GET' && pathname === '/health') {
+      const meta = loadMeta();
+      const socialDb = ENABLE_SOCIAL ? loadSocialDb() : { users: {} };
+      return sendJson(res, 200, {
+        ok: true,
+        service: 'ember-all-in-one-backend',
+        version: '2.0.0',
+        features: {
+          store: ENABLE_STORE,
+          capes: ENABLE_CAPES,
+          social: ENABLE_SOCIAL,
+          globalChat: ENABLE_GLOBAL_CHAT,
+        },
+        onlineCount: ENABLE_SOCIAL ? getOnlineUserCount(socialDb) : 0,
+        revision: meta.revision,
+        socialRevision: meta.socialRevision,
+      });
+    }
+
     if (method === 'GET' && pathname === '/api/v1/version') {
-      return sendJson(res, 200, loadMeta());
+      const meta = loadMeta();
+      return sendJson(res, 200, {
+        ...meta,
+        features: {
+          store: ENABLE_STORE,
+          capes: ENABLE_CAPES,
+          social: ENABLE_SOCIAL,
+          globalChat: ENABLE_GLOBAL_CHAT,
+        },
+      });
+    }
+
+    if (method === 'GET' && pathname === '/api/v1/events') {
+      res.writeHead(
+        200,
+        baseHeaders({
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        })
+      );
+      const client = {
+        res,
+        uuid: normalizeUuid(url.searchParams.get('uuid') || ''),
+      };
+      sseClients.add(client);
+      const meta = loadMeta();
+      res.write(`event: connected\ndata: ${JSON.stringify(meta)}\n\n`);
+      req.on('close', () => {
+        sseClients.delete(client);
+      });
+      return;
     }
 
     // ---------- Direct Capes API ----------
+    if (pathname.startsWith('/api/v1/capes') || pathname.startsWith('/api/v1/assignments') || pathname === '/api/v1/state' || pathname.startsWith('/api/v1/cape-texture/')) {
+      if (!ENABLE_CAPES) {
+        return sendJson(res, 503, { error: 'Capes service is disabled on this server.' });
+      }
+    }
+
     if (method === 'GET' && pathname === '/api/v1/state') {
       return sendJson(res, 200, loadDb());
     }
@@ -146,21 +589,23 @@ const server = http.createServer(async (req, res) => {
       if (assignment) {
         const pngPath = path.join(DATA_DIR, `${assignment.capeId}.png`);
         if (fs.existsSync(pngPath)) {
-          res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=120' });
+          res.writeHead(200, baseHeaders({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=120' }));
           fs.createReadStream(pngPath).pipe(res);
           return;
         }
       }
       // Fallback: check Store equipped cape
-      const storeDb = loadStoreDb();
-      const inv = storeDb.inventories.find((i) => i.uuid === uuid && i.optedIn);
-      if (inv?.equipped?.cape && inv.ownedItemIds.includes(inv.equipped.cape)) {
-        const item = storeDb.items.find((x) => x.id === inv.equipped.cape && x.category === 'cape');
-        if (item?.textureDataUrl) {
-          const buf = Buffer.from(item.textureDataUrl.replace(/^data:image\/png;base64,/, ''), 'base64');
-          res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=120' });
-          res.end(buf);
-          return;
+      if (ENABLE_STORE) {
+        const storeDb = loadStoreDb();
+        const inv = storeDb.inventories.find((i) => i.uuid === uuid && i.optedIn);
+        if (inv?.equipped?.cape && inv.ownedItemIds.includes(inv.equipped.cape)) {
+          const item = storeDb.items.find((x) => x.id === inv.equipped.cape && x.category === 'cape');
+          if (item?.textureDataUrl) {
+            const buf = Buffer.from(item.textureDataUrl.replace(/^data:image\/png;base64,/, ''), 'base64');
+            res.writeHead(200, baseHeaders({ 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=120' }));
+            res.end(buf);
+            return;
+          }
         }
       }
       return sendJson(res, 404, { error: 'No active cape for this UUID' });
@@ -213,7 +658,7 @@ const server = http.createServer(async (req, res) => {
     if (method === 'DELETE' && delMatch) {
       if (!requireAdminIfConfigured(req, res)) return;
       const capeId = delMatch[1];
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req).catch(() => ({}));
       const db = loadDb();
       const target = db.capes.find((c) => c.id === capeId);
       db.capes = db.capes.filter((c) => c.id !== capeId);
@@ -292,6 +737,12 @@ const server = http.createServer(async (req, res) => {
     }
 
     // ---------- Cosmetics Store API ----------
+    if (pathname.startsWith('/api/v1/store/')) {
+      if (!ENABLE_STORE) {
+        return sendJson(res, 503, { error: 'Cosmetics Store service is disabled on this server.' });
+      }
+    }
+
     if (method === 'GET' && pathname === '/api/v1/store/state') {
       return sendJson(res, 200, loadStoreDb());
     }
@@ -324,6 +775,16 @@ const server = http.createServer(async (req, res) => {
       const idx = db.items.findIndex((i) => i.id === itemId);
       if (idx < 0) return sendJson(res, 404, { error: 'Store item not found' });
       db.items[idx] = { ...db.items[idx], ...(body.patch || {}), updatedAt: new Date().toISOString() };
+      db.auditLog.unshift({
+        id: crypto.randomUUID(),
+        action: 'update_item',
+        itemId: db.items[idx].id,
+        itemName: db.items[idx].name,
+        actor: String(body.actor || 'Owner'),
+        mode: 'remote',
+        details: `Updated store item "${db.items[idx].name}"`,
+        timestamp: db.items[idx].updatedAt,
+      });
       saveStoreDb(db);
       return sendJson(res, 200, db.items[idx]);
     }
@@ -331,7 +792,9 @@ const server = http.createServer(async (req, res) => {
     if (method === 'DELETE' && storeItemMatch) {
       if (!requireAdminIfConfigured(req, res)) return;
       const itemId = storeItemMatch[1];
+      const body = await readJsonBody(req).catch(() => ({}));
       const db = loadStoreDb();
+      const target = db.items.find((i) => i.id === itemId);
       db.items = db.items.filter((i) => i.id !== itemId);
       for (const inv of db.inventories) {
         inv.ownedItemIds = inv.ownedItemIds.filter((id) => id !== itemId);
@@ -339,6 +802,16 @@ const server = http.createServer(async (req, res) => {
           if (inv.equipped[k] === itemId) inv.equipped[k] = null;
         }
       }
+      db.auditLog.unshift({
+        id: crypto.randomUUID(),
+        action: 'delete_item',
+        itemId,
+        itemName: target?.name,
+        actor: String(body.actor || 'Owner'),
+        mode: 'remote',
+        details: `Deleted store item "${target?.name || itemId}"`,
+        timestamp: new Date().toISOString(),
+      });
       saveStoreDb(db);
       return sendJson(res, 200, { ok: true });
     }
@@ -435,6 +908,422 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, inv);
     }
 
+    // ---------- Ember Social / Satellite-Style Hub API ----------
+    if (pathname.startsWith('/api/v1/social/')) {
+      if (!ENABLE_SOCIAL) {
+        return sendJson(res, 503, { error: 'Social hub is disabled on this server.' });
+      }
+    }
+
+    if (method === 'POST' && pathname === '/api/v1/social/heartbeat') {
+      const body = await readJsonBody(req);
+      const uuid = normalizeUuid(body.uuid);
+      if (!isValidUuid(uuid)) return sendJson(res, 400, { error: 'Valid player UUID required.' });
+      const db = loadSocialDb();
+      const prev = db.users[uuid];
+      const nextStatus = ['online', 'in-game', 'away', 'offline'].includes(body.status)
+        ? body.status
+        : 'online';
+      const nextActivity = String(body.activity || '').slice(0, 100);
+      const changed =
+        !prev ||
+        prev.status !== nextStatus ||
+        prev.activity !== nextActivity ||
+        Date.now() - Date.parse(prev.lastSeenAt || '0') > PRESENCE_TIMEOUT_MS;
+
+      db.users[uuid] = {
+        uuid,
+        username: String(body.username || prev?.username || uuid).slice(0, 32),
+        status: nextStatus,
+        activity: nextActivity,
+        edition: body.edition || prev?.edition || null,
+        mcVersion: body.mcVersion ? String(body.mcVersion).slice(0, 32) : null,
+        serverAddress: body.serverAddress ? String(body.serverAddress).slice(0, 120) : null,
+        lastSeenAt: new Date().toISOString(),
+      };
+      saveSocialDb(
+        db,
+        changed
+          ? { type: 'presence', uuid, status: nextStatus, activity: nextActivity }
+          : null
+      );
+      if (changed) {
+        broadcastEvent('social:presence', {
+          uuid,
+          username: db.users[uuid].username,
+          status: nextStatus,
+          activity: nextActivity,
+        });
+      }
+      return sendJson(res, 200, { ok: true, onlineCount: getOnlineUserCount(db) });
+    }
+
+    if (method === 'GET' && pathname === '/api/v1/social/state') {
+      const uuid = normalizeUuid(url.searchParams.get('uuid') || '');
+      const db = loadSocialDb();
+      return sendJson(res, 200, buildSocialStateForUser(db, uuid));
+    }
+
+    if (method === 'POST' && pathname === '/api/v1/social/friends/request') {
+      const body = await readJsonBody(req);
+      const fromUuid = normalizeUuid(body.fromUuid);
+      const fromUsername = String(body.fromUsername || fromUuid).slice(0, 32);
+      if (!isValidUuid(fromUuid)) return sendJson(res, 400, { error: 'Sign in with Microsoft first.' });
+
+      const db = loadSocialDb();
+      const target = await resolvePlayerTarget(db, body.targetQuery);
+      if (target.uuid === fromUuid) {
+        return sendJson(res, 400, { error: 'You cannot add yourself as a friend.' });
+      }
+
+      const existing = db.friendships.find(
+        (f) =>
+          (f.fromUuid === fromUuid && f.toUuid === target.uuid) ||
+          (f.fromUuid === target.uuid && f.toUuid === fromUuid)
+      );
+      if (existing) {
+        if (existing.status === 'accepted') {
+          return sendJson(res, 409, { error: `You are already friends with ${target.username}.` });
+        }
+        // If they already sent us a request, accept it automatically!
+        if (existing.fromUuid === target.uuid && existing.toUuid === fromUuid) {
+          existing.status = 'accepted';
+          existing.updatedAt = new Date().toISOString();
+          ensureDmChannel(db, fromUuid, fromUsername, target.uuid, target.username);
+          saveSocialDb(db, { type: 'friend_accepted', uuids: [fromUuid, target.uuid] });
+          return sendJson(res, 200, { status: 'accepted', target, message: `You are now friends with ${target.username}!` });
+        }
+        return sendJson(res, 409, { error: `Friend request already sent to ${target.username}.` });
+      }
+
+      const now = new Date().toISOString();
+      const reqEntry = {
+        id: crypto.randomUUID(),
+        fromUuid,
+        fromUsername,
+        toUuid: target.uuid,
+        toUsername: target.username,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      };
+      db.friendships.unshift(reqEntry);
+      saveSocialDb(db, { type: 'friend_request', uuids: [fromUuid, target.uuid] });
+      return sendJson(res, 201, {
+        status: 'pending',
+        request: reqEntry,
+        target,
+        message: `Friend request sent to ${target.username}.`,
+      });
+    }
+
+    if (method === 'POST' && pathname === '/api/v1/social/friends/respond') {
+      const body = await readJsonBody(req);
+      const uuid = normalizeUuid(body.uuid);
+      const username = String(body.username || uuid).slice(0, 32);
+      const db = loadSocialDb();
+      const idx = db.friendships.findIndex((f) => f.id === body.requestId && f.toUuid === uuid && f.status === 'pending');
+      if (idx < 0) return sendJson(res, 404, { error: 'Friend request not found.' });
+
+      const reqEntry = db.friendships[idx];
+      if (body.accept) {
+        reqEntry.status = 'accepted';
+        reqEntry.toUsername = username;
+        reqEntry.updatedAt = new Date().toISOString();
+        ensureDmChannel(db, reqEntry.fromUuid, reqEntry.fromUsername, uuid, username);
+        saveSocialDb(db, { type: 'friend_accepted', uuids: [reqEntry.fromUuid, uuid] });
+        return sendJson(res, 200, { status: 'accepted', message: `Accepted friend request from ${reqEntry.fromUsername}.` });
+      }
+
+      db.friendships.splice(idx, 1);
+      saveSocialDb(db, { type: 'friend_declined', uuids: [reqEntry.fromUuid, uuid] });
+      return sendJson(res, 200, { status: 'declined', message: 'Friend request declined.' });
+    }
+
+    const delFriendMatch = pathname.match(/^\/api\/v1\/social\/friends\/([0-9a-zA-Z_-]+)$/);
+    if (method === 'DELETE' && delFriendMatch) {
+      const friendUuid = normalizeUuid(delFriendMatch[1]);
+      const myUuid = normalizeUuid(url.searchParams.get('uuid') || '');
+      if (!isValidUuid(myUuid)) return sendJson(res, 400, { error: 'Valid player UUID required.' });
+      const db = loadSocialDb();
+      db.friendships = db.friendships.filter(
+        (f) =>
+          !(
+            (f.fromUuid === myUuid && f.toUuid === friendUuid) ||
+            (f.fromUuid === friendUuid && f.toUuid === myUuid)
+          )
+      );
+      saveSocialDb(db, { type: 'friend_removed', uuids: [myUuid, friendUuid] });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/v1/social/channels/dm') {
+      const body = await readJsonBody(req);
+      const uuid = normalizeUuid(body.uuid);
+      const targetUuid = normalizeUuid(body.targetUuid);
+      if (!isValidUuid(uuid) || !isValidUuid(targetUuid)) {
+        return sendJson(res, 400, { error: 'Valid player UUIDs required.' });
+      }
+      const db = loadSocialDb();
+      const ch = ensureDmChannel(
+        db,
+        uuid,
+        String(body.username || uuid),
+        targetUuid,
+        String(body.targetUsername || db.users[targetUuid]?.username || targetUuid)
+      );
+      saveSocialDb(db, { type: 'channel_created', channelId: ch.id });
+      return sendJson(res, 200, ch);
+    }
+
+    if (method === 'POST' && pathname === '/api/v1/social/channels/group') {
+      const body = await readJsonBody(req);
+      const ownerUuid = normalizeUuid(body.uuid);
+      if (!isValidUuid(ownerUuid)) return sendJson(res, 400, { error: 'Valid player UUID required.' });
+      const name = String(body.name || '').trim().slice(0, 48);
+      if (!name) return sendJson(res, 400, { error: 'Group chat name is required.' });
+
+      const rawMembers = Array.isArray(body.memberUuids) ? body.memberUuids : [];
+      const uniqueMembers = Array.from(
+        new Set([ownerUuid, ...rawMembers.map((u) => normalizeUuid(u)).filter((u) => isValidUuid(u))])
+      );
+      if (uniqueMembers.length > MAX_GROUP_MEMBERS) {
+        return sendJson(res, 400, { error: `Group chats support up to ${MAX_GROUP_MEMBERS} members.` });
+      }
+
+      const db = loadSocialDb();
+      const now = new Date().toISOString();
+      const ch = {
+        id: `grp-${crypto.randomUUID().slice(0, 12)}`,
+        type: 'group',
+        name,
+        ownerUuid,
+        memberUuids: uniqueMembers,
+        createdAt: now,
+        updatedAt: now,
+        pinnedMessageIds: [],
+      };
+      db.channels.unshift(ch);
+      db.messages[ch.id] = [
+        {
+          id: crypto.randomUUID(),
+          channelId: ch.id,
+          authorUuid: '00000000000000000000000000000000',
+          authorUsername: 'Ember System',
+          content: `${String(body.username || 'Player')} created group "${name}" (${uniqueMembers.length} members).`,
+          attachmentDataUrl: null,
+          attachmentName: null,
+          reactions: {},
+          pinned: false,
+          createdAt: now,
+        },
+      ];
+      saveSocialDb(db, { type: 'channel_created', channelId: ch.id });
+      return sendJson(res, 201, ch);
+    }
+
+    const groupMembersMatch = pathname.match(/^\/api\/v1\/social\/channels\/([0-9a-zA-Z_-]+)\/members$/);
+    if (method === 'POST' && groupMembersMatch) {
+      const channelId = groupMembersMatch[1];
+      const body = await readJsonBody(req);
+      const actorUuid = normalizeUuid(body.uuid);
+      const targetUuid = normalizeUuid(body.targetUuid || body.uuid);
+      const db = loadSocialDb();
+      const ch = db.channels.find((c) => c.id === channelId && c.type === 'group');
+      if (!ch) return sendJson(res, 404, { error: 'Group chat not found.' });
+      if (!ch.memberUuids.includes(actorUuid) && !isAdminRequest(req)) {
+        return sendJson(res, 403, { error: 'You are not a member of this group.' });
+      }
+
+      if (body.action === 'add') {
+        if (!isValidUuid(targetUuid)) return sendJson(res, 400, { error: 'Invalid player UUID.' });
+        if (!ch.memberUuids.includes(targetUuid)) {
+          if (ch.memberUuids.length >= MAX_GROUP_MEMBERS) {
+            return sendJson(res, 400, { error: `Group is full (max ${MAX_GROUP_MEMBERS} members).` });
+          }
+          ch.memberUuids.push(targetUuid);
+          ch.updatedAt = new Date().toISOString();
+          saveSocialDb(db, { type: 'channel_updated', channelId });
+        }
+        return sendJson(res, 200, ch);
+      }
+
+      if (body.action === 'leave' || body.action === 'remove') {
+        const removeUuid = body.action === 'leave' ? actorUuid : targetUuid;
+        if (removeUuid !== actorUuid && ch.ownerUuid !== actorUuid && !isAdminRequest(req)) {
+          return sendJson(res, 403, { error: 'Only the group owner can remove other members.' });
+        }
+        ch.memberUuids = ch.memberUuids.filter((u) => u !== removeUuid);
+        ch.updatedAt = new Date().toISOString();
+        if (ch.memberUuids.length === 0) {
+          db.channels = db.channels.filter((c) => c.id !== channelId);
+          delete db.messages[channelId];
+        }
+        saveSocialDb(db, { type: 'channel_updated', channelId });
+        return sendJson(res, 200, { ok: true });
+      }
+
+      return sendJson(res, 400, { error: 'Invalid member action.' });
+    }
+
+    const chMsgMatch = pathname.match(/^\/api\/v1\/social\/channels\/([0-9a-zA-Z_-]+)\/messages$/);
+    if (method === 'GET' && chMsgMatch) {
+      const channelId = chMsgMatch[1];
+      const uuid = normalizeUuid(url.searchParams.get('uuid') || '');
+      const db = loadSocialDb();
+      const ch = db.channels.find((c) => c.id === channelId);
+      if (!canAccessChannel(ch, uuid)) {
+        return sendJson(res, 403, { error: 'Channel not found or access denied.' });
+      }
+      const messages = db.messages[channelId] || [];
+      return sendJson(res, 200, {
+        channelId,
+        messages,
+        pinnedMessages: messages.filter((m) => m.pinned),
+        activeTypers: getActiveTypers(channelId).filter((t) => t.uuid !== uuid),
+      });
+    }
+
+    if (method === 'POST' && chMsgMatch) {
+      const channelId = chMsgMatch[1];
+      const body = await readJsonBody(req);
+      const uuid = normalizeUuid(body.uuid);
+      const username = String(body.username || uuid).slice(0, 32);
+      if (!isValidUuid(uuid)) return sendJson(res, 400, { error: 'Sign in with Microsoft first.' });
+
+      const db = loadSocialDb();
+      const ch = db.channels.find((c) => c.id === channelId);
+      if (!canAccessChannel(ch, uuid)) {
+        return sendJson(res, 403, { error: 'Channel not found or access denied.' });
+      }
+
+      const content = String(body.content || '').trim().slice(0, 2000);
+      let attachmentDataUrl = null;
+      let attachmentName = null;
+      if (body.attachmentDataUrl) {
+        const raw = String(body.attachmentDataUrl);
+        if (!/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(raw)) {
+          return sendJson(res, 400, { error: 'Attachments must be PNG, JPG, WebP, or GIF images.' });
+        }
+        if (raw.length > 3 * 1024 * 1024) {
+          return sendJson(res, 400, { error: 'Image attachment exceeds 2 MB limit.' });
+        }
+        attachmentDataUrl = raw;
+        attachmentName = body.attachmentName ? String(body.attachmentName).slice(0, 80) : 'image';
+      }
+
+      if (!content && !attachmentDataUrl) {
+        return sendJson(res, 400, { error: 'Message cannot be empty.' });
+      }
+
+      const msg = {
+        id: crypto.randomUUID(),
+        channelId,
+        authorUuid: uuid,
+        authorUsername: username,
+        content,
+        attachmentDataUrl,
+        attachmentName,
+        reactions: {},
+        pinned: false,
+        createdAt: new Date().toISOString(),
+      };
+      if (!Array.isArray(db.messages[channelId])) db.messages[channelId] = [];
+      db.messages[channelId].push(msg);
+      if (db.messages[channelId].length > MAX_MESSAGES_PER_CHANNEL) {
+        // Keep pinned messages + newest messages
+        const pinned = db.messages[channelId].filter((m) => m.pinned);
+        const recent = db.messages[channelId].slice(-MAX_MESSAGES_PER_CHANNEL);
+        const seen = new Set(recent.map((m) => m.id));
+        db.messages[channelId] = [...pinned.filter((m) => !seen.has(m.id)), ...recent];
+      }
+      ch.updatedAt = msg.createdAt;
+
+      // Clear typing indicator for sender
+      typingByChannel.get(channelId)?.delete(uuid);
+
+      saveSocialDb(db, { type: 'message', channelId, messageId: msg.id });
+      return sendJson(res, 201, msg);
+    }
+
+    const typingMatch = pathname.match(/^\/api\/v1\/social\/channels\/([0-9a-zA-Z_-]+)\/typing$/);
+    if (method === 'POST' && typingMatch) {
+      const channelId = typingMatch[1];
+      const body = await readJsonBody(req);
+      const uuid = normalizeUuid(body.uuid);
+      const username = String(body.username || uuid).slice(0, 32);
+      if (!isValidUuid(uuid)) return sendJson(res, 400, { error: 'Valid UUID required.' });
+
+      let chMap = typingByChannel.get(channelId);
+      if (!chMap) {
+        chMap = new Map();
+        typingByChannel.set(channelId, chMap);
+      }
+      const entry = { uuid, username, expiresAt: Date.now() + TYPING_TTL_MS };
+      chMap.set(uuid, entry);
+      broadcastEvent('social:typing', { channelId, ...entry });
+      return sendJson(res, 200, { ok: true });
+    }
+
+    const pinMatch = pathname.match(/^\/api\/v1\/social\/channels\/([0-9a-zA-Z_-]+)\/messages\/([0-9a-zA-Z_-]+)\/pin$/);
+    if (method === 'PUT' && pinMatch) {
+      const [, channelId, messageId] = pinMatch;
+      const body = await readJsonBody(req);
+      const uuid = normalizeUuid(body.uuid);
+      const db = loadSocialDb();
+      const ch = db.channels.find((c) => c.id === channelId);
+      if (!canAccessChannel(ch, uuid) && !isAdminRequest(req)) {
+        return sendJson(res, 403, { error: 'Access denied.' });
+      }
+      const msg = (db.messages[channelId] || []).find((m) => m.id === messageId);
+      if (!msg) return sendJson(res, 404, { error: 'Message not found.' });
+      msg.pinned = Boolean(body.pinned);
+      saveSocialDb(db, { type: 'message_pinned', channelId, messageId });
+      return sendJson(res, 200, msg);
+    }
+
+    const reactMatch = pathname.match(/^\/api\/v1\/social\/channels\/([0-9a-zA-Z_-]+)\/messages\/([0-9a-zA-Z_-]+)\/react$/);
+    if (method === 'POST' && reactMatch) {
+      const [, channelId, messageId] = reactMatch;
+      const body = await readJsonBody(req);
+      const uuid = normalizeUuid(body.uuid);
+      const emoji = String(body.emoji || '').trim().slice(0, 8);
+      if (!isValidUuid(uuid) || !emoji) return sendJson(res, 400, { error: 'Valid UUID and emoji required.' });
+
+      const db = loadSocialDb();
+      const ch = db.channels.find((c) => c.id === channelId);
+      if (!canAccessChannel(ch, uuid)) return sendJson(res, 403, { error: 'Access denied.' });
+      const msg = (db.messages[channelId] || []).find((m) => m.id === messageId);
+      if (!msg) return sendJson(res, 404, { error: 'Message not found.' });
+      if (!msg.reactions) msg.reactions = {};
+      const list = Array.isArray(msg.reactions[emoji]) ? msg.reactions[emoji] : [];
+      if (list.includes(uuid)) {
+        msg.reactions[emoji] = list.filter((u) => u !== uuid);
+        if (msg.reactions[emoji].length === 0) delete msg.reactions[emoji];
+      } else {
+        msg.reactions[emoji] = [...list, uuid];
+      }
+      saveSocialDb(db, { type: 'message_reacted', channelId, messageId });
+      return sendJson(res, 200, msg);
+    }
+
+    const delMsgMatch = pathname.match(/^\/api\/v1\/social\/channels\/([0-9a-zA-Z_-]+)\/messages\/([0-9a-zA-Z_-]+)$/);
+    if (method === 'DELETE' && delMsgMatch) {
+      const [, channelId, messageId] = delMsgMatch;
+      const body = await readJsonBody(req).catch(() => ({}));
+      const uuid = normalizeUuid(body.uuid || url.searchParams.get('uuid') || '');
+      const db = loadSocialDb();
+      const msgs = db.messages[channelId] || [];
+      const target = msgs.find((m) => m.id === messageId);
+      if (!target) return sendJson(res, 404, { error: 'Message not found.' });
+      if (target.authorUuid !== uuid && !isAdminRequest(req)) {
+        return sendJson(res, 403, { error: 'You can only delete your own messages.' });
+      }
+      db.messages[channelId] = msgs.filter((m) => m.id !== messageId);
+      saveSocialDb(db, { type: 'message_deleted', channelId, messageId });
+      return sendJson(res, 200, { ok: true });
+    }
+
     sendJson(res, 404, { error: 'Not found' });
   } catch (err) {
     sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
@@ -443,7 +1332,29 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`Ember Store & Cape Service listening on http://${HOST}:${PORT}`);
+  console.log(
+    `Active modules: Store=${ENABLE_STORE ? 'ON' : 'OFF'} | Capes=${ENABLE_CAPES ? 'ON' : 'OFF'} | Social/Satellite=${ENABLE_SOCIAL ? 'ON' : 'OFF'} (GlobalChat=${ENABLE_GLOBAL_CHAT ? 'ON' : 'OFF'}, MaxGroup=${MAX_GROUP_MEMBERS})`
+  );
+  console.log(`Data directory: ${DATA_DIR}`);
   if (!ADMIN_TOKEN) {
-    console.log('Notice: EMBER_CAPE_ADMIN_TOKEN is not set (dev mode). Set it for production write protection.');
+    console.log('Notice: EMBER_CAPE_ADMIN_TOKEN is not set (open mode). Set it for production write protection.');
+  } else {
+    console.log('Owner Studio admin token protection is ENABLED.');
   }
 });
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    console.log(`Received ${signal}, shutting down Ember All-in-One Service...`);
+    for (const client of sseClients) {
+      try {
+        client.res.end();
+      } catch {
+        // ignore
+      }
+    }
+    sseClients.clear();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}

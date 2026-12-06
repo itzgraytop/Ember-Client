@@ -7,6 +7,7 @@ import {
   Home,
   KeyRound,
   Layers,
+  MessageSquare,
   Settings as SettingsIcon,
   Shield,
   ShoppingBag,
@@ -41,6 +42,7 @@ import { ProfilesPage } from './pages/ProfilesPage';
 import { ModsPage } from './pages/ModsPage';
 import { StorePage } from './pages/StorePage';
 import { LockerPage } from './pages/LockerPage';
+import { SocialPage } from './pages/SocialPage';
 import { StudioPasswordPage } from './pages/StudioPasswordPage';
 import { OwnerStudioPage } from './pages/OwnerStudioPage';
 import { CapesPage } from './pages/CapesPage';
@@ -71,6 +73,7 @@ const CLIENT_JAVA_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.
   { id: 'mods', label: 'Mods & Modpacks', icon: <Boxes size={16} /> },
   { id: 'store', label: 'Store', icon: <ShoppingBag size={16} /> },
   { id: 'locker', label: 'My Locker', icon: <Sparkles size={16} /> },
+  { id: 'social', label: 'Social', icon: <MessageSquare size={16} /> },
   { id: 'settings', label: 'Settings', icon: <SettingsIcon size={16} /> },
   { id: 'accounts', label: 'Accounts', icon: <UserCircle2 size={16} /> },
 ];
@@ -79,6 +82,7 @@ const CLIENT_BEDROCK_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: Rea
   { id: 'home', label: 'Bedrock / Play', icon: <Home size={16} /> },
   { id: 'store', label: 'Store', icon: <ShoppingBag size={16} /> },
   { id: 'locker', label: 'My Locker', icon: <Sparkles size={16} /> },
+  { id: 'social', label: 'Social', icon: <MessageSquare size={16} /> },
   { id: 'settings', label: 'Settings', icon: <SettingsIcon size={16} /> },
   { id: 'accounts', label: 'Accounts', icon: <UserCircle2 size={16} /> },
 ];
@@ -606,6 +610,14 @@ export default function App() {
 
           {nav === 'locker' && appMode === 'client' && (
             <LockerPage
+              activeAccount={activeAccount}
+              onNavigate={setNav}
+              onNotify={notify}
+            />
+          )}
+
+          {nav === 'social' && appMode === 'client' && (
+            <SocialPage
               activeAccount={activeAccount}
               onNavigate={setNav}
               onNotify={notify}

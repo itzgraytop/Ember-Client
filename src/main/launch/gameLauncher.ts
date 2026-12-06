@@ -26,6 +26,7 @@ import {
 import {
   appendLauncherLog,
   getAppPaths,
+  getEffectiveBackendUrl,
   loadLauncherSettings,
   redactSensitiveText,
   writeJsonAtomic,
@@ -445,16 +446,16 @@ export async function launchProfile(
       }
     }
 
-    // 6. Sync shared settings, cape mirror, and Ember Client mod if compiled
+    // 6. Sync shared settings, cape mirror (remote or local), and Ember Client mod if compiled
     syncSharedSettingsBeforeLaunch(profile);
-    exportCapeMirrorForGame(profile.gameDirectory);
+    await exportCapeMirrorForGame(profile.gameDirectory);
     syncBundledEmberModIfAvailable(profile, (msg) => emitLog('launcher', msg));
 
     // Write launch metadata for the in-game mod
     writeJsonAtomic(path.join(profile.gameDirectory, 'config', 'ember-session.json'), {
       profileId: profile.id,
       profileName: profile.name,
-      capeBackendUrl: settings.capeBackendUrl || null,
+      capeBackendUrl: getEffectiveBackendUrl(),
       playerUuid: account.id,
       playerName: account.username,
     });

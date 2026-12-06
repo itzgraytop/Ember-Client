@@ -7,9 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.1.2)'
+        description: 'Release tag (e.g. v0.1.4)'
         required: false
-        default: 'v0.1.2'
+        default: 'v0.1.4'
+      backend_url:
+        description: 'Optional Store & Cape backend URL override (defaults to EMBER_BACKEND_URL repo variable)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -32,6 +36,19 @@ jobs:
 
       - name: Compile TypeScript & Vite renderer
         run: npm run build
+
+      - name: Bake default Store & Cape backend URL (if configured)
+        shell: pwsh
+        env:
+          EMBER_BACKEND_URL: ${{ github.event.inputs.backend_url || vars.EMBER_BACKEND_URL || secrets.EMBER_BACKEND_URL }}
+        run: |
+          if ($env:EMBER_BACKEND_URL) {
+            $url = $env:EMBER_BACKEND_URL.Trim().TrimEnd('/')
+            @{ defaultBackendUrl = $url } | ConvertTo-Json | Set-Content -Path dist-main/build-config.json -Encoding UTF8
+            Write-Host "Baked defaultBackendUrl into Windows build: $url"
+          } else {
+            Write-Host "Notice: EMBER_BACKEND_URL not set; building without baked backend URL."
+          }
 
       - name: Build Windows NSIS Setup Installer & Portable .exe
         run: npx electron-builder --win nsis portable --x64 --config electron-builder-client.yml --publish never
@@ -63,6 +80,16 @@ jobs:
 
       - name: Compile TypeScript & Vite renderer
         run: npm run build
+
+      - name: Bake default Store & Cape backend URL (if configured)
+        env:
+          EMBER_BACKEND_URL: ${{ github.event.inputs.backend_url || vars.EMBER_BACKEND_URL || secrets.EMBER_BACKEND_URL }}
+        run: |
+          if [ -n "${EMBER_BACKEND_URL}" ]; then
+            node -e 'const fs=require("fs"); const url=process.env.EMBER_BACKEND_URL.trim().replace(/\/+$/,""); fs.writeFileSync("dist-main/build-config.json", JSON.stringify({ defaultBackendUrl: url }, null, 2)); console.log("Baked defaultBackendUrl into Linux build:", url);'
+          else
+            echo "Notice: EMBER_BACKEND_URL not set; building without baked backend URL."
+          fi
 
       - name: Build Linux Ember-Client.AppImage
         run: npx electron-builder --linux AppImage --x64 --config electron-builder-linux.yml --publish never

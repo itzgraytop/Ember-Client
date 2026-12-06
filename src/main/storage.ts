@@ -180,11 +180,7 @@ export function getEffectiveBackendUrl(): string | null {
   if (!raw) return null;
   try {
     const parsed = new URL(raw);
-    if (
-      parsed.protocol !== 'https:' &&
-      parsed.hostname !== 'localhost' &&
-      parsed.hostname !== '127.0.0.1'
-    ) {
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return null;
     }
     return parsed.toString().replace(/\/+$/, '');

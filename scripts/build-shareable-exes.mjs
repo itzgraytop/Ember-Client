@@ -17,7 +17,9 @@ function resolvePublicBackendUrlToBake() {
     if (fs.existsSync(settingsPath)) {
       const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
       const url = (parsed.capeBackendUrl || '').trim();
-      if (url.startsWith('https://')) return url;
+      if (url.startsWith('https://') || (url.startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(url))) {
+        return url;
+      }
     }
   } catch {
     // ignore

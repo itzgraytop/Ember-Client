@@ -31,6 +31,12 @@ import type {
   Profile,
   ProfileFolder,
   ProviderStatus,
+  SocialChannel,
+  SocialChannelMessagesResponse,
+  SocialHubState,
+  SocialLiveEvent,
+  SocialMessage,
+  SocialPresenceStatus,
   StoreCosmeticItem,
   SystemInfo,
 } from '../shared/types';
@@ -239,6 +245,75 @@ export interface EmberBridgeApi {
     importAddon: () => Promise<string | null>;
     backupWorld: (worldPath: string, worldName: string) => Promise<string | null>;
   };
+  social: {
+    getState: (uuid: string) => Promise<SocialHubState>;
+    heartbeat: (params: {
+      uuid: string;
+      username: string;
+      status: SocialPresenceStatus;
+      activity: string;
+      edition?: 'java' | 'bedrock';
+      mcVersion?: string;
+    }) => Promise<boolean>;
+    sendFriendRequest: (params: {
+      fromUuid: string;
+      fromUsername: string;
+      targetQuery: string;
+    }) => Promise<{ status: string; message: string }>;
+    respondFriendRequest: (params: {
+      uuid: string;
+      username: string;
+      requestId: string;
+      accept: boolean;
+    }) => Promise<{ status: string; message: string }>;
+    removeFriend: (myUuid: string, friendUuid: string) => Promise<void>;
+    openDm: (params: {
+      uuid: string;
+      username: string;
+      targetUuid: string;
+      targetUsername: string;
+    }) => Promise<SocialChannel>;
+    createGroup: (params: {
+      uuid: string;
+      username: string;
+      name: string;
+      memberUuids: string[];
+    }) => Promise<SocialChannel>;
+    updateGroupMember: (params: {
+      channelId: string;
+      uuid: string;
+      targetUuid?: string;
+      action: 'add' | 'remove' | 'leave';
+    }) => Promise<void>;
+    getMessages: (channelId: string, uuid: string) => Promise<SocialChannelMessagesResponse>;
+    sendMessage: (params: {
+      channelId: string;
+      uuid: string;
+      username: string;
+      content: string;
+      attachmentDataUrl?: string | null;
+      attachmentName?: string | null;
+    }) => Promise<SocialMessage>;
+    typing: (params: { channelId: string; uuid: string; username: string }) => Promise<void>;
+    pinMessage: (params: {
+      channelId: string;
+      messageId: string;
+      uuid: string;
+      pinned: boolean;
+    }) => Promise<SocialMessage>;
+    reactMessage: (params: {
+      channelId: string;
+      messageId: string;
+      uuid: string;
+      emoji: string;
+    }) => Promise<SocialMessage>;
+    deleteMessage: (params: {
+      channelId: string;
+      messageId: string;
+      uuid: string;
+    }) => Promise<void>;
+    onEvent: (cb: (event: SocialLiveEvent) => void) => () => void;
+  };
 }
 
 function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
@@ -382,6 +457,23 @@ const api: EmberBridgeApi = {
     importAddon: () => ipcRenderer.invoke('bedrock:importAddon'),
     backupWorld: (worldPath, worldName) =>
       ipcRenderer.invoke('bedrock:backupWorld', worldPath, worldName),
+  },
+  social: {
+    getState: (uuid) => ipcRenderer.invoke('social:getState', uuid),
+    heartbeat: (params) => ipcRenderer.invoke('social:heartbeat', params),
+    sendFriendRequest: (params) => ipcRenderer.invoke('social:sendFriendRequest', params),
+    respondFriendRequest: (params) => ipcRenderer.invoke('social:respondFriendRequest', params),
+    removeFriend: (myUuid, friendUuid) => ipcRenderer.invoke('social:removeFriend', myUuid, friendUuid),
+    openDm: (params) => ipcRenderer.invoke('social:openDm', params),
+    createGroup: (params) => ipcRenderer.invoke('social:createGroup', params),
+    updateGroupMember: (params) => ipcRenderer.invoke('social:updateGroupMember', params),
+    getMessages: (channelId, uuid) => ipcRenderer.invoke('social:getMessages', channelId, uuid),
+    sendMessage: (params) => ipcRenderer.invoke('social:sendMessage', params),
+    typing: (params) => ipcRenderer.invoke('social:typing', params),
+    pinMessage: (params) => ipcRenderer.invoke('social:pinMessage', params),
+    reactMessage: (params) => ipcRenderer.invoke('social:reactMessage', params),
+    deleteMessage: (params) => ipcRenderer.invoke('social:deleteMessage', params),
+    onEvent: (cb) => subscribe('social:event', cb),
   },
 };
 

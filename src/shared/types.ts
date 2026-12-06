@@ -10,6 +10,7 @@ export type NavSection =
   | 'mods'
   | 'store'
   | 'locker'
+  | 'social'
   | 'studio-password'
   | 'studio'
   | 'capes'
@@ -609,4 +610,105 @@ export interface AutoUpdateStatus {
   minecraftRunning: boolean;
   checkedAt: string | null;
   error?: string;
+}
+
+// ---------- Ember Social Hub (Satellite-Style Friends, Presence, DMs & Group Chats) ----------
+
+export type SocialPresenceStatus = 'online' | 'in-game' | 'away' | 'offline';
+
+export interface SocialFriend {
+  uuid: string;
+  username: string;
+  status: SocialPresenceStatus;
+  activity: string;
+  edition?: GameEdition | null;
+  mcVersion?: string | null;
+  serverAddress?: string | null;
+  lastSeenAt: string | null;
+  since: string;
+}
+
+export interface SocialIncomingRequest {
+  id: string;
+  fromUuid: string;
+  fromUsername: string;
+  createdAt: string;
+}
+
+export interface SocialOutgoingRequest {
+  id: string;
+  toUuid: string;
+  toUsername: string;
+  createdAt: string;
+}
+
+export interface SocialTypingUser {
+  uuid: string;
+  username: string;
+  expiresAt: number;
+}
+
+export interface SocialChannelMember {
+  uuid: string;
+  username: string;
+  status: SocialPresenceStatus;
+}
+
+export interface SocialChannel {
+  id: string;
+  type: 'global' | 'dm' | 'group';
+  name: string;
+  ownerUuid: string | null;
+  peerUuid: string | null;
+  peerStatus: SocialPresenceStatus | null;
+  members: SocialChannelMember[];
+  memberCount: number;
+  pinnedCount: number;
+  lastMessageAt: string;
+  lastMessagePreview: string;
+  activeTypers: SocialTypingUser[];
+}
+
+export interface SocialMessage {
+  id: string;
+  channelId: string;
+  authorUuid: string;
+  authorUsername: string;
+  content: string;
+  attachmentDataUrl: string | null;
+  attachmentName: string | null;
+  reactions: Record<string, string[]>;
+  pinned: boolean;
+  createdAt: string;
+}
+
+export interface SocialHubState {
+  mode: 'local-dev' | 'remote';
+  backendUrl: string;
+  connected: boolean;
+  enabled: boolean;
+  globalChatEnabled: boolean;
+  maxGroupMembers: number;
+  statusMessage: string;
+  onlineCount: number;
+  friends: SocialFriend[];
+  incomingRequests: SocialIncomingRequest[];
+  outgoingRequests: SocialOutgoingRequest[];
+  channels: SocialChannel[];
+}
+
+export interface SocialChannelMessagesResponse {
+  channelId: string;
+  messages: SocialMessage[];
+  pinnedMessages: SocialMessage[];
+  activeTypers: SocialTypingUser[];
+}
+
+export interface SocialLiveEvent {
+  event: 'social:updated' | 'social:typing' | 'social:presence';
+  channelId?: string;
+  type?: string;
+  uuid?: string;
+  username?: string;
+  expiresAt?: number;
 }

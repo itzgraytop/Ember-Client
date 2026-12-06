@@ -1,0 +1,143 @@
+{
+  "_comment": "DO NOT EDIT: FILE GENERATED FOR CALAGOPUS / PTERODACTYL PANEL (PTDL_v2)",
+  "meta": {
+    "version": "PTDL_v2",
+    "update_url": null
+  },
+  "exported_at": "2026-12-06T18:05:00+00:00",
+  "name": "Ember Client All-in-One Backend (Store, Capes & Social)",
+  "author": "itzgraytop@users.noreply.github.com",
+  "description": "All-in-one zero-dependency Node.js backend for Ember Client: live Cosmetics Store & Owner Studio sync, Custom Capes & in-game texture hosting, and a real-time Satellite-style Social Hub (friends, live game presence, DMs, group chats up to 24 players, image/GIF attachments, pinned messages, typing indicators, and SSE live push).",
+  "features": [],
+  "docker_images": {
+    "Node.js 22": "ghcr.io/ptero-eggs/yolks:nodejs_22",
+    "Node.js 20": "ghcr.io/ptero-eggs/yolks:nodejs_20"
+  },
+  "file_denylist": [],
+  "startup": "if [ \"${AUTO_UPDATE}\" = \"1\" ] && command -v curl >/dev/null 2>&1; then curl -fsSL \"https://raw.githubusercontent.com/${GIT_REPO}/${GIT_BRANCH}/server/cape-service/index.mjs\" -o /home/container/index.mjs.new && mv /home/container/index.mjs.new /home/container/index.mjs && curl -fsSL \"https://raw.githubusercontent.com/${GIT_REPO}/${GIT_BRANCH}/server/cape-service/package.json\" -o /home/container/package.json.new && mv /home/container/package.json.new /home/container/package.json || echo \"Auto-update skipped; starting existing index.mjs\"; fi; PORT={{SERVER_PORT}} HOST=0.0.0.0 DATA_DIR=/home/container/data node /home/container/index.mjs",
+  "config": {
+    "files": "{}",
+    "startup": "{\r\n    \"done\": \"Ember Store & Cape Service listening on\"\r\n}",
+    "logs": "{}",
+    "stop": "^C"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/bash\r\nset -e\r\n\r\nmkdir -p /mnt/server /mnt/server/data\r\ncd /mnt/server\r\n\r\nif ! command -v curl >/dev/null 2>&1; then\r\n    apt-get update && apt-get install -y curl ca-certificates\r\nfi\r\n\r\nREPO=\"${GIT_REPO:-itzgraytop/Ember-Client}\"\r\nBRANCH=\"${GIT_BRANCH:-main}\"\r\nBASE_URL=\"https://raw.githubusercontent.com/${REPO}/${BRANCH}/server/cape-service\"\r\n\r\necho \"Installing Ember Client All-in-One Backend (Store, Capes & Social) from ${BASE_URL}...\"\r\ncurl -fsSL \"${BASE_URL}/package.json\" -o /mnt/server/package.json\r\ncurl -fsSL \"${BASE_URL}/index.mjs\" -o /mnt/server/index.mjs\r\n\r\necho \"Installation complete! Persistent data folder: /mnt/server/data\"\r\nls -la /mnt/server\r\n",
+      "container": "ghcr.io/ptero-eggs/installers:debian",
+      "entrypoint": "bash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Owner Studio Admin Token",
+      "description": "Secret bearer token required to add, edit, delete, or grant cosmetics/capes from Owner Studio and moderate Social chat. Set a strong random secret here and paste the same token in Ember Client -> Settings -> Owner Studio Admin Token.",
+      "env_variable": "EMBER_CAPE_ADMIN_TOKEN",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|max:256",
+      "field_type": "text"
+    },
+    {
+      "name": "Enable Cosmetics Store",
+      "description": "Set to 1 to enable the live Cosmetics Store, player locker inventories, and Owner Studio sync. Set to 0 to disable.",
+      "env_variable": "ENABLE_STORE",
+      "default_value": "1",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|boolean",
+      "field_type": "text"
+    },
+    {
+      "name": "Enable Custom Capes",
+      "description": "Set to 1 to enable Direct Capes and in-game /api/v1/cape-texture/:uuid hosting. Set to 0 to disable.",
+      "env_variable": "ENABLE_CAPES",
+      "default_value": "1",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|boolean",
+      "field_type": "text"
+    },
+    {
+      "name": "Enable Social Hub (Satellite-Style)",
+      "description": "Set to 1 to enable Friends, live game presence, DMs, Group Chats, media attachments, pinned messages, reactions, and live typing indicators.",
+      "env_variable": "ENABLE_SOCIAL",
+      "default_value": "1",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|boolean",
+      "field_type": "text"
+    },
+    {
+      "name": "Enable Global #Ember-Lounge Chat",
+      "description": "Set to 1 to provide a shared #Ember-Lounge community channel for all connected Ember Client players. Set to 0 for friends-only DMs and group chats.",
+      "env_variable": "ENABLE_GLOBAL_CHAT",
+      "default_value": "1",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|boolean",
+      "field_type": "text"
+    },
+    {
+      "name": "Max Group Chat Members",
+      "description": "Maximum number of players allowed per group chat (default: 24, range: 2-64).",
+      "env_variable": "MAX_GROUP_MEMBERS",
+      "default_value": "24",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|integer|between:2,64",
+      "field_type": "text"
+    },
+    {
+      "name": "Max Upload Size (MB)",
+      "description": "Maximum request payload size in MB for cape PNGs and chat image/GIF attachments (default: 6, range: 2-20).",
+      "env_variable": "MAX_UPLOAD_MB",
+      "default_value": "6",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|integer|between:2,20",
+      "field_type": "text"
+    },
+    {
+      "name": "CORS Allowed Origin",
+      "description": "CORS Access-Control-Allow-Origin header value (default: *).",
+      "env_variable": "CORS_ORIGIN",
+      "default_value": "*",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|max:256",
+      "field_type": "text"
+    },
+    {
+      "name": "GitHub Repository",
+      "description": "GitHub owner/repository hosting server/cape-service (default: itzgraytop/Ember-Client).",
+      "env_variable": "GIT_REPO",
+      "default_value": "itzgraytop/Ember-Client",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:128",
+      "field_type": "text"
+    },
+    {
+      "name": "GitHub Branch",
+      "description": "Git branch to pull server/cape-service from (default: main).",
+      "env_variable": "GIT_BRANCH",
+      "default_value": "main",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:64",
+      "field_type": "text"
+    },
+    {
+      "name": "Auto Update on Start",
+      "description": "Set to 1 to automatically pull the latest server/cape-service/index.mjs on boot (your /data folder is never touched). Set to 0 to disable.",
+      "env_variable": "AUTO_UPDATE",
+      "default_value": "1",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|boolean",
+      "field_type": "text"
+    }
+  ]
+}

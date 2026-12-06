@@ -441,14 +441,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <div className="card-elevated stack" style={{ gap: 10 }}>
           <strong style={{ fontSize: 13.5 }}>Remote Ember Store & Cape Auto-Sync Backend URL</strong>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            Point <strong>Ember Client</strong> to your hosted HTTPS instance of <code>server/cape-service</code>. When you rebuild with <code>npm.cmd run build:exes</code>, this public URL is baked into <code>Ember Client.exe</code> so friends auto-receive new capes & cosmetics every 15 seconds with zero setup.
+            Point <strong>Ember Client</strong> to your hosted instance of <code>server/cape-service</code> (e.g. your Calagopus egg or reverse-proxied HTTPS URL). Set the same URL as the <code>EMBER_BACKEND_URL</code> GitHub repository variable so GitHub Releases bake it in and friends auto-receive new capes & cosmetics every 15 seconds with zero setup.
           </div>
           <input
             className="input"
-            placeholder="https://your-ember-store.onrender.com (leave empty for local-only mode)"
+            placeholder="https://store.yourdomain.com or http://your-node-ip:port (blank = local-only)"
             value={draft.capeBackendUrl}
             onChange={(e) => setDraft({ ...draft, capeBackendUrl: e.target.value })}
           />
+          {draft.capeBackendUrl.trim().toLowerCase().startsWith('http://') &&
+            !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(draft.capeBackendUrl.trim()) && (
+              <div className="banner banner-warning">
+                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+                <div>
+                  Plain <code>http://</code> works for testing direct panel IP:port allocations, but putting an HTTPS reverse proxy (Cloudflare / Nginx / Caddy) in front of your server is strongly recommended before sharing publicly so your Owner Studio Admin Token is encrypted in transit.
+                </div>
+              </div>
+            )}
 
           {isStudio && (
             <div style={{ paddingTop: 8, borderTop: '1px solid var(--border-color)' }} className="stack">
