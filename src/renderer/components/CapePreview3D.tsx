@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Footprints, RotateCcw, User } from 'lucide-react';
+import { Box, Camera, Footprints, RotateCcw, User } from 'lucide-react';
 import type {
   CosmeticCategory,
   CosmeticJavaModelFile,
@@ -23,6 +23,8 @@ interface CapePreview3DProps {
   modelTextureDataUrl?: string | null;
   modelTransform?: CosmeticModelTransform | null;
   showRigGizmo?: boolean;
+  canvasHeight?: number;
+  onCaptureSnapshot?: (dataUrl: string) => void;
 }
 
 interface Vec3 {
@@ -251,6 +253,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
   modelTextureDataUrl,
   modelTransform,
   showRigGizmo = false,
+  canvasHeight = 300,
+  onCaptureSnapshot,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -1053,6 +1057,16 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             type="button"
             className="btn btn-sm"
             onClick={() => {
+              setYaw(Math.PI * 0.5);
+              setPitch(-0.08);
+            }}
+          >
+            Side
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
               setYaw(0.28);
               setPitch(-0.12);
             }}
@@ -1067,6 +1081,24 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           >
             <Footprints size={13} />
           </button>
+          {onCaptureSnapshot && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                const canvas = canvasRef.current;
+                if (!canvas) return;
+                try {
+                  onCaptureSnapshot(canvas.toDataURL('image/png'));
+                } catch {
+                  // ignore tainted canvas edge cases
+                }
+              }}
+              title="Use current 3D view as the Store Catalog Photo"
+            >
+              <Camera size={13} /> Snap
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-sm"
@@ -1084,11 +1116,11 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
 
       <canvas
         ref={canvasRef}
-        width={340}
-        height={320}
+        width={Math.round(canvasHeight * 1.12)}
+        height={canvasHeight}
         style={{
           width: '100%',
-          height: 300,
+          height: canvasHeight,
           background: 'radial-gradient(circle at 50% 35%, #1d1013 0%, #090607 100%)',
           borderRadius: 8,
           border: '1px solid var(--border-color)',
