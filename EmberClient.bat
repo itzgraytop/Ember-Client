@@ -134,9 +134,15 @@ if "%OLD_HEAD%"=="%NEW_HEAD%" (
 )
 echo.
 
-rem 8. Verify Node.js / npm is available to build and launch Ember Client
+rem 8. Verify project files and Node.js / npm are available to launch Ember Client
+if not exist "package.json" (
+    echo [ERROR] package.json was not found in "%CD%".
+    echo The Ember Client source files must be present in this repository before launching.
+    goto :fail
+)
+
 where npm.cmd >nul 2>&1
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo [ERROR] Node.js / npm ^(npm.cmd^) was not found in your PATH.
     echo Please install Node.js 20+ from https://nodejs.org/ and try again.
     goto :fail
@@ -158,9 +164,9 @@ if not "%OLD_HEAD%"=="%NEW_HEAD%" (
 if defined NEED_NPM_INSTALL (
     echo Installing / updating npm dependencies...
     call npm.cmd install
-    if errorlevel 1 (
+    if not "%ERRORLEVEL%"=="0" (
         echo.
-        echo [ERROR] "npm.cmd install" failed. Review the error above.
+        echo [ERROR] "npm.cmd install" failed ^(exit code %ERRORLEVEL%^). Review the error above.
         goto :fail
     )
 )
@@ -169,9 +175,9 @@ rem 10. Launch Ember Client using the project's existing launch command
 echo Starting Ember Client...
 set "ELECTRON_RUN_AS_NODE="
 call npm.cmd start
-if errorlevel 1 (
+if not "%ERRORLEVEL%"=="0" (
     echo.
-    echo [ERROR] Ember Client exited with an error ^(code %ERRORLEVEL%^).
+    echo [ERROR] Ember Client exited with an error ^(exit code %ERRORLEVEL%^).
     goto :fail
 )
 
