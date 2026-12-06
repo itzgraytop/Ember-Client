@@ -238,7 +238,17 @@ export const StorePage: React.FC<StorePageProps> = ({
                         flexShrink: 0,
                       }}
                     >
-                      {item.textureDataUrl ? (
+                      {item.catalogPhotoDataUrl ? (
+                        <img
+                          src={item.catalogPhotoDataUrl}
+                          alt={item.name}
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            objectFit: 'cover',
+                          }}
+                        />
+                      ) : item.textureDataUrl ? (
                         <img
                           src={item.textureDataUrl}
                           alt={item.name}
@@ -336,13 +346,19 @@ export const StorePage: React.FC<StorePageProps> = ({
         {/* Live 3D Showcase Sidebar */}
         <aside className="stack" style={{ gap: 12 }}>
           <CapePreview3D
-            capeDataUrl={previewItem?.category === 'cape' ? previewItem.textureDataUrl : null}
-            capeName={previewItem ? `${previewItem.name} (${previewItem.category})` : undefined}
+            capeDataUrl={
+              previewItem?.category === 'cape' && !(previewItem.javaModels && previewItem.javaModels.length > 0)
+                ? previewItem.textureDataUrl
+                : null
+            }
+            capeName={previewItem ? `${previewItem.name} (${getCategoryLabel(previewItem.category)})` : undefined}
             skinUuid={activeAccount?.id}
             skinUsername={activeAccount?.username}
             skinUrl={activeAccount?.skinUrl}
             cosmeticCategory={previewItem?.category ?? null}
             cosmeticColor={previewItem?.previewColor ?? null}
+            javaModels={previewItem?.javaModels ?? null}
+            modelTextureDataUrl={previewItem?.textureDataUrl ?? null}
           />
 
           {previewItem && (

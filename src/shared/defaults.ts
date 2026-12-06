@@ -24,22 +24,34 @@ export const DEFAULT_COSMETIC_RARITIES: CosmeticRarityDef[] = [
   { id: 'founder', label: 'Founder', color: '#ef4444', builtIn: true },
 ];
 
-export function mergeCosmeticCategories(custom?: CosmeticCategoryDef[]): CosmeticCategoryDef[] {
+export function mergeCosmeticCategories(
+  custom?: CosmeticCategoryDef[],
+  hidden?: string[]
+): CosmeticCategoryDef[] {
+  const hiddenSet = new Set((hidden ?? []).map((s) => s.toLowerCase()));
   const map = new Map<string, CosmeticCategoryDef>();
-  for (const c of DEFAULT_COSMETIC_CATEGORIES) map.set(c.id, c);
+  for (const c of DEFAULT_COSMETIC_CATEGORIES) {
+    if (!hiddenSet.has(c.id)) map.set(c.id, c);
+  }
   for (const c of custom ?? []) {
-    if (c?.id && c?.label && !map.has(c.id)) {
+    if (c?.id && c?.label && !hiddenSet.has(c.id) && !map.has(c.id)) {
       map.set(c.id, { id: c.id, label: c.label, builtIn: false });
     }
   }
   return Array.from(map.values());
 }
 
-export function mergeCosmeticRarities(custom?: CosmeticRarityDef[]): CosmeticRarityDef[] {
+export function mergeCosmeticRarities(
+  custom?: CosmeticRarityDef[],
+  hidden?: string[]
+): CosmeticRarityDef[] {
+  const hiddenSet = new Set((hidden ?? []).map((s) => s.toLowerCase()));
   const map = new Map<string, CosmeticRarityDef>();
-  for (const r of DEFAULT_COSMETIC_RARITIES) map.set(r.id, r);
+  for (const r of DEFAULT_COSMETIC_RARITIES) {
+    if (!hiddenSet.has(r.id)) map.set(r.id, r);
+  }
   for (const r of custom ?? []) {
-    if (r?.id && r?.label && !map.has(r.id)) {
+    if (r?.id && r?.label && !hiddenSet.has(r.id) && !map.has(r.id)) {
       map.set(r.id, {
         id: r.id,
         label: r.label,

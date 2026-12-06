@@ -420,7 +420,8 @@ export interface StoreCosmeticItem {
   published: boolean;
   featured: boolean;
   checkoutUrl: string; // Optional real payment link (Stripe / Tebex / Ko-fi / etc.)
-  textureDataUrl: string | null; // Validated PNG for capes or cosmetic artwork
+  textureDataUrl: string | null; // Validated PNG for capes or 3D model UV texture
+  catalogPhotoDataUrl?: string | null; // Optional custom Store Catalog display photo
   previewColor: string;
   width?: number;
   height?: number;

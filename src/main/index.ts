@@ -98,6 +98,7 @@ import {
   getStoreState,
   grantItemToPlayer,
   purchaseOrClaimStoreItem,
+  resetCosmeticDefaults,
   revokeItemFromPlayer,
   scanCosmeticImportZips,
   setCosmeticsOptIn,
@@ -653,6 +654,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle('store:deleteRarity', async (e, id: string) => {
     assertStudioCaller(e.sender);
     await deleteCosmeticRarity(id);
+    broadcastToAll('store:updated', true);
+  });
+  ipcMain.handle('store:resetDefaults', async (e) => {
+    assertStudioCaller(e.sender);
+    await resetCosmeticDefaults();
     broadcastToAll('store:updated', true);
   });
   ipcMain.handle('store:openImportFolder', async (e) => {

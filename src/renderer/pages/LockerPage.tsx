@@ -105,7 +105,11 @@ export const LockerPage: React.FC<LockerPageProps> = ({
       <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: 16, alignItems: 'start' }}>
         <div className="stack" style={{ gap: 12 }}>
           <CapePreview3D
-            capeDataUrl={optedIn ? equippedCape?.textureDataUrl ?? null : null}
+            capeDataUrl={
+              optedIn && !(equippedInActiveSlot?.javaModels && equippedInActiveSlot.javaModels.length > 0)
+                ? equippedCape?.textureDataUrl ?? null
+                : null
+            }
             capeName={
               equippedInActiveSlot
                 ? `Equipped: ${equippedInActiveSlot.name}`
@@ -118,6 +122,8 @@ export const LockerPage: React.FC<LockerPageProps> = ({
             skinUrl={activeAccount?.skinUrl}
             cosmeticCategory={optedIn ? equippedInActiveSlot?.category ?? (equippedCape ? 'cape' : null) : null}
             cosmeticColor={equippedInActiveSlot?.previewColor ?? equippedCape?.previewColor ?? null}
+            javaModels={optedIn ? equippedInActiveSlot?.javaModels ?? null : null}
+            modelTextureDataUrl={optedIn ? equippedInActiveSlot?.textureDataUrl ?? null : null}
           />
 
           <div className="card stack" style={{ gap: 8 }}>
@@ -191,7 +197,17 @@ export const LockerPage: React.FC<LockerPageProps> = ({
                           overflow: 'hidden',
                         }}
                       >
-                        {item.textureDataUrl ? (
+                        {item.catalogPhotoDataUrl ? (
+                          <img
+                            src={item.catalogPhotoDataUrl}
+                            alt={item.name}
+                            style={{
+                              width: '100%',
+                              height: '100%',
+                              objectFit: 'cover',
+                            }}
+                          />
+                        ) : item.textureDataUrl ? (
                           <img
                             src={item.textureDataUrl}
                             alt={item.name}

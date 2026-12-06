@@ -37,6 +37,8 @@ interface LocalStoreDb {
   auditLog: StoreAuditEntry[];
   customCategories?: CosmeticCategoryDef[];
   customRarities?: CosmeticRarityDef[];
+  hiddenCategories?: string[];
+  hiddenRarities?: string[];
 }
 
 export interface CreateStoreItemInput {
@@ -49,6 +51,7 @@ export interface CreateStoreItemInput {
   featured: boolean;
   checkoutUrl?: string;
   textureDataUrl?: string | null;
+  catalogPhotoDataUrl?: string | null;
   previewColor?: string;
   sourceZipName?: string;
   javaModels?: CosmeticJavaModelFile[];
@@ -65,6 +68,7 @@ export interface UpdateStoreItemInput {
   featured?: boolean;
   checkoutUrl?: string;
   textureDataUrl?: string | null;
+  catalogPhotoDataUrl?: string | null;
   previewColor?: string;
   sourceZipName?: string;
   javaModels?: CosmeticJavaModelFile[];
@@ -391,8 +395,8 @@ export async function getStoreState(): Promise<CosmeticsStoreState> {
           items: data.items ?? [],
           inventories: data.inventories ?? [],
           auditLog: data.auditLog ?? [],
-          categories: mergeCosmeticCategories(data.customCategories),
-          rarities: mergeCosmeticRarities(data.customRarities),
+          categories: mergeCosmeticCategories(data.customCategories, data.hiddenCategories),
+          rarities: mergeCosmeticRarities(data.customRarities, data.hiddenRarities),
         };
       }
       const localFallback = loadLocalStoreDb();
@@ -404,8 +408,8 @@ export async function getStoreState(): Promise<CosmeticsStoreState> {
         items: localFallback.items ?? [],
         inventories: localFallback.inventories ?? [],
         auditLog: localFallback.auditLog ?? [],
-        categories: mergeCosmeticCategories(localFallback.customCategories),
-        rarities: mergeCosmeticRarities(localFallback.customRarities),
+        categories: mergeCosmeticCategories(localFallback.customCategories, localFallback.hiddenCategories),
+        rarities: mergeCosmeticRarities(localFallback.customRarities, localFallback.hiddenRarities),
       };
     } catch (err) {
       const localFallback = loadLocalStoreDb();
@@ -417,8 +421,8 @@ export async function getStoreState(): Promise<CosmeticsStoreState> {
         items: localFallback.items ?? [],
         inventories: localFallback.inventories ?? [],
         auditLog: localFallback.auditLog ?? [],
-        categories: mergeCosmeticCategories(localFallback.customCategories),
-        rarities: mergeCosmeticRarities(localFallback.customRarities),
+        categories: mergeCosmeticCategories(localFallback.customCategories, localFallback.hiddenCategories),
+        rarities: mergeCosmeticRarities(localFallback.customRarities, localFallback.hiddenRarities),
       };
     }
   }
@@ -433,8 +437,8 @@ export async function getStoreState(): Promise<CosmeticsStoreState> {
     items: localDb.items ?? [],
     inventories: localDb.inventories ?? [],
     auditLog: localDb.auditLog ?? [],
-    categories: mergeCosmeticCategories(localDb.customCategories),
-    rarities: mergeCosmeticRarities(localDb.customRarities),
+    categories: mergeCosmeticCategories(localDb.customCategories, localDb.hiddenCategories),
+    rarities: mergeCosmeticRarities(localDb.customRarities, localDb.hiddenRarities),
   };
 }
 
@@ -445,9 +449,6 @@ export async function createCosmeticCategory(
   const cleanLabel = label.trim().slice(0, 32);
   const id = slugifyId(cleanLabel);
   if (!cleanLabel || !id) throw new Error('Enter a valid category name.');
-  if (DEFAULT_COSMETIC_CATEGORIES.some((c) => c.id === id)) {
-    throw new Error(`Category "${cleanLabel}" already exists as a built-in category.`);
-  }
 
   const remoteUrl = getRemoteBackendUrl();
   if (remoteUrl) {
@@ -463,20 +464,21 @@ export async function createCosmeticCategory(
   }
 
   const db = loadLocalStoreDb();
+  db.hiddenCategories = (db.hiddenCategories ?? []).filter((h) => h !== id);
   db.customCategories = db.customCategories ?? [];
-  const def: CosmeticCategoryDef = { id, label: cleanLabel, builtIn: false };
-  const idx = db.customCategories.findIndex((c) => c.id === id);
-  if (idx >= 0) db.customCategories[idx] = def;
-  else db.customCategories.push(def);
+  const isBuiltIn = DEFAULT_COSMETIC_CATEGORIES.some((c) => c.id === id);
+  const def: CosmeticCategoryDef = { id, label: cleanLabel, builtIn: isBuiltIn };
+  if (!isBuiltIn) {
+    const idx = db.customCategories.findIndex((c) => c.id === id);
+    if (idx >= 0) db.customCategories[idx] = def;
+    else db.customCategories.push(def);
+  }
   saveLocalStoreDb(db);
   return def;
 }
 
 export async function deleteCosmeticCategory(id: string): Promise<void> {
   const cleanId = slugifyId(id);
-  if (DEFAULT_COSMETIC_CATEGORIES.some((c) => c.id === cleanId)) {
-    throw new Error('Built-in categories cannot be deleted.');
-  }
   const remoteUrl = getRemoteBackendUrl();
   if (remoteUrl) {
     const res = await fetch(`${remoteUrl}/api/v1/store/categories/${encodeURIComponent(cleanId)}`, {
@@ -488,6 +490,8 @@ export async function deleteCosmeticCategory(id: string): Promise<void> {
   }
   const db = loadLocalStoreDb();
   db.customCategories = (db.customCategories ?? []).filter((c) => c.id !== cleanId);
+  db.hiddenCategories = db.hiddenCategories ?? [];
+  if (!db.hiddenCategories.includes(cleanId)) db.hiddenCategories.push(cleanId);
   saveLocalStoreDb(db);
 }
 
@@ -500,9 +504,6 @@ export async function createCosmeticRarity(
   const id = slugifyId(cleanLabel);
   const cleanColor = /^#[0-9a-fA-F]{6}$/.test(color.trim()) ? color.trim() : '#ef4444';
   if (!cleanLabel || !id) throw new Error('Enter a valid rarity name.');
-  if (DEFAULT_COSMETIC_RARITIES.some((r) => r.id === id)) {
-    throw new Error(`Rarity "${cleanLabel}" already exists as a built-in rarity.`);
-  }
 
   const remoteUrl = getRemoteBackendUrl();
   if (remoteUrl) {
@@ -518,20 +519,21 @@ export async function createCosmeticRarity(
   }
 
   const db = loadLocalStoreDb();
+  db.hiddenRarities = (db.hiddenRarities ?? []).filter((h) => h !== id);
   db.customRarities = db.customRarities ?? [];
-  const def: CosmeticRarityDef = { id, label: cleanLabel, color: cleanColor, builtIn: false };
-  const idx = db.customRarities.findIndex((r) => r.id === id);
-  if (idx >= 0) db.customRarities[idx] = def;
-  else db.customRarities.push(def);
+  const isBuiltIn = DEFAULT_COSMETIC_RARITIES.some((r) => r.id === id);
+  const def: CosmeticRarityDef = { id, label: cleanLabel, color: cleanColor, builtIn: isBuiltIn };
+  if (!isBuiltIn) {
+    const idx = db.customRarities.findIndex((r) => r.id === id);
+    if (idx >= 0) db.customRarities[idx] = def;
+    else db.customRarities.push(def);
+  }
   saveLocalStoreDb(db);
   return def;
 }
 
 export async function deleteCosmeticRarity(id: string): Promise<void> {
   const cleanId = slugifyId(id);
-  if (DEFAULT_COSMETIC_RARITIES.some((r) => r.id === cleanId)) {
-    throw new Error('Built-in rarities cannot be deleted.');
-  }
   const remoteUrl = getRemoteBackendUrl();
   if (remoteUrl) {
     const res = await fetch(`${remoteUrl}/api/v1/store/rarities/${encodeURIComponent(cleanId)}`, {
@@ -543,7 +545,38 @@ export async function deleteCosmeticRarity(id: string): Promise<void> {
   }
   const db = loadLocalStoreDb();
   db.customRarities = (db.customRarities ?? []).filter((r) => r.id !== cleanId);
+  db.hiddenRarities = db.hiddenRarities ?? [];
+  if (!db.hiddenRarities.includes(cleanId)) db.hiddenRarities.push(cleanId);
   saveLocalStoreDb(db);
+}
+
+export async function resetCosmeticDefaults(): Promise<void> {
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/reset-defaults`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+    });
+    if (!res.ok) throw new Error(`Could not reset defaults (HTTP ${res.status}).`);
+    return;
+  }
+  const db = loadLocalStoreDb();
+  db.hiddenCategories = [];
+  db.hiddenRarities = [];
+  saveLocalStoreDb(db);
+}
+
+function validateCatalogPhoto(photoDataUrl?: string | null): string | null {
+  if (!photoDataUrl) return null;
+  const match = photoDataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/);
+  if (!match) {
+    throw new Error('Store catalog photo must be a PNG, JPG, WebP, or GIF image.');
+  }
+  const buf = Buffer.from(match[2], 'base64');
+  if (buf.length > 2 * 1024 * 1024) {
+    throw new Error('Store catalog photo exceeds 2 MB limit.');
+  }
+  return photoDataUrl;
 }
 
 function validateAndPersistTexture(
@@ -602,6 +635,7 @@ export async function createStoreItem(
   const checkoutUrl = validateCheckoutUrl(input.checkoutUrl);
   const id = crypto.randomUUID();
   const tex = validateAndPersistTexture(id, input.category, input.textureDataUrl);
+  const catalogPhotoDataUrl = validateCatalogPhoto(input.catalogPhotoDataUrl);
 
   const now = new Date().toISOString();
   const item: StoreCosmeticItem = {
@@ -616,6 +650,7 @@ export async function createStoreItem(
     featured: Boolean(input.featured),
     checkoutUrl,
     textureDataUrl: tex.textureDataUrl,
+    catalogPhotoDataUrl,
     previewColor: input.previewColor || '#dc2626',
     width: tex.width,
     height: tex.height,
@@ -708,6 +743,10 @@ export async function updateStoreItem(
     featured: input.featured !== undefined ? input.featured : current.featured,
     checkoutUrl: nextCheckout,
     previewColor: input.previewColor ?? current.previewColor,
+    catalogPhotoDataUrl:
+      input.catalogPhotoDataUrl !== undefined
+        ? validateCatalogPhoto(input.catalogPhotoDataUrl)
+        : current.catalogPhotoDataUrl,
     sourceZipName: input.sourceZipName !== undefined ? input.sourceZipName : current.sourceZipName,
     javaModels: input.javaModels !== undefined ? input.javaModels : current.javaModels,
     ...texInfo,

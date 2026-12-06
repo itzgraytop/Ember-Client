@@ -210,6 +210,7 @@ export interface EmberBridgeApi {
     deleteCategory: (id: string) => Promise<void>;
     createRarity: (label: string, color: string, actor: string) => Promise<CosmeticRarityDef>;
     deleteRarity: (id: string) => Promise<void>;
+    resetDefaults: () => Promise<void>;
     openImportFolder: () => Promise<string>;
     scanImportZips: () => Promise<{ folderPath: string; zips: ScannedCosmeticZip[] }>;
     pickImportZip: () => Promise<ScannedCosmeticZip | null>;
@@ -440,6 +441,7 @@ const api: EmberBridgeApi = {
     deleteCategory: (id) => ipcRenderer.invoke('store:deleteCategory', id),
     createRarity: (label, color, actor) => ipcRenderer.invoke('store:createRarity', label, color, actor),
     deleteRarity: (id) => ipcRenderer.invoke('store:deleteRarity', id),
+    resetDefaults: () => ipcRenderer.invoke('store:resetDefaults'),
     openImportFolder: () => ipcRenderer.invoke('store:openImportFolder'),
     scanImportZips: () => ipcRenderer.invoke('store:scanImportZips'),
     pickImportZip: () => ipcRenderer.invoke('store:pickImportZip'),

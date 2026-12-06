@@ -118,7 +118,15 @@ function saveDb(db) {
 
 function loadStoreDb() {
   if (!fs.existsSync(STORE_DB_FILE)) {
-    return { items: [], inventories: [], auditLog: [], customCategories: [], customRarities: [] };
+    return {
+      items: [],
+      inventories: [],
+      auditLog: [],
+      customCategories: [],
+      customRarities: [],
+      hiddenCategories: [],
+      hiddenRarities: [],
+    };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(STORE_DB_FILE, 'utf-8'));
@@ -128,9 +136,19 @@ function loadStoreDb() {
       auditLog: Array.isArray(parsed.auditLog) ? parsed.auditLog : [],
       customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
       customRarities: Array.isArray(parsed.customRarities) ? parsed.customRarities : [],
+      hiddenCategories: Array.isArray(parsed.hiddenCategories) ? parsed.hiddenCategories : [],
+      hiddenRarities: Array.isArray(parsed.hiddenRarities) ? parsed.hiddenRarities : [],
     };
   } catch {
-    return { items: [], inventories: [], auditLog: [], customCategories: [], customRarities: [] };
+    return {
+      items: [],
+      inventories: [],
+      auditLog: [],
+      customCategories: [],
+      customRarities: [],
+      hiddenCategories: [],
+      hiddenRarities: [],
+    };
   }
 }
 
@@ -928,6 +946,7 @@ const server = http.createServer(async (req, res) => {
         .slice(0, 32);
       if (!label || !rawId) return sendJson(res, 400, { error: 'Category name is required.' });
       const db = loadStoreDb();
+      db.hiddenCategories = db.hiddenCategories.filter((id) => id !== rawId);
       const idx = db.customCategories.findIndex((c) => c.id === rawId);
       const def = { id: rawId, label, builtIn: false };
       if (idx >= 0) db.customCategories[idx] = def;
@@ -942,6 +961,7 @@ const server = http.createServer(async (req, res) => {
       const catId = storeCatDelMatch[1].toLowerCase();
       const db = loadStoreDb();
       db.customCategories = db.customCategories.filter((c) => c.id !== catId);
+      if (!db.hiddenCategories.includes(catId)) db.hiddenCategories.push(catId);
       saveStoreDb(db);
       return sendJson(res, 200, { ok: true });
     }
@@ -958,6 +978,7 @@ const server = http.createServer(async (req, res) => {
       const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || '')) ? String(body.color) : '#ef4444';
       if (!label || !rawId) return sendJson(res, 400, { error: 'Rarity name is required.' });
       const db = loadStoreDb();
+      db.hiddenRarities = db.hiddenRarities.filter((id) => id !== rawId);
       const idx = db.customRarities.findIndex((r) => r.id === rawId);
       const def = { id: rawId, label, color, builtIn: false };
       if (idx >= 0) db.customRarities[idx] = def;
@@ -972,6 +993,16 @@ const server = http.createServer(async (req, res) => {
       const rarityId = storeRarityDelMatch[1].toLowerCase();
       const db = loadStoreDb();
       db.customRarities = db.customRarities.filter((r) => r.id !== rarityId);
+      if (!db.hiddenRarities.includes(rarityId)) db.hiddenRarities.push(rarityId);
+      saveStoreDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/v1/store/reset-defaults') {
+      if (!requireAdminIfConfigured(req, res)) return;
+      const db = loadStoreDb();
+      db.hiddenCategories = [];
+      db.hiddenRarities = [];
       saveStoreDb(db);
       return sendJson(res, 200, { ok: true });
     }

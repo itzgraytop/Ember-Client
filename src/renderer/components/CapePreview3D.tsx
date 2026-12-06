@@ -1,6 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Footprints, RotateCcw } from 'lucide-react';
-import type { CosmeticCategory } from '../../shared/types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Footprints, RotateCcw, User } from 'lucide-react';
+import type { CosmeticCategory, CosmeticJavaModelFile } from '../../shared/types';
+import {
+  parseJavaModelGeometry,
+  type ParsedJavaBone,
+  type ParsedJavaModel,
+} from '../utils/javaModelParser';
 
 interface CapePreview3DProps {
   capeDataUrl: string | null;
@@ -10,6 +15,8 @@ interface CapePreview3DProps {
   skinUrl?: string | null;
   cosmeticCategory?: CosmeticCategory | null;
   cosmeticColor?: string | null;
+  javaModels?: CosmeticJavaModelFile[] | null;
+  modelTextureDataUrl?: string | null;
 }
 
 interface Vec3 {
@@ -78,8 +85,12 @@ function rotateCamera(p: Vec3, rx: number, ry: number): Vec3 {
   };
 }
 
-function project(p: Vec3, width: number, height: number): { x: number; y: number; depth: number } {
-  const camDist = 66;
+function project(
+  p: Vec3,
+  width: number,
+  height: number,
+  camDist = 66
+): { x: number; y: number; depth: number } {
   const fov = 425;
   const z = p.z + camDist;
   const scale = fov / Math.max(10, z);
@@ -106,7 +117,7 @@ function drawTexturedQuad(
   p2: { x: number; y: number },
   p3: { x: number; y: number }
 ) {
-  // Slight sub-pixel expansion removes hairline seams between the two triangles
+  if (Math.abs(sw) < 1e-4 || Math.abs(sh) < 1e-4) return;
   const cx = (p0.x + p1.x + p2.x + p3.x) / 4;
   const cy = (p0.y + p1.y + p2.y + p3.y) / 4;
   const expand = (p: { x: number; y: number }) => {
@@ -121,9 +132,18 @@ function drawTexturedQuad(
   const q3 = expand(p3);
 
   const drawTri = (
-    x0: number, y0: number, u0: number, v0: number,
-    x1: number, y1: number, u1: number, v1: number,
-    x2: number, y2: number, u2: number, v2: number
+    x0: number,
+    y0: number,
+    u0: number,
+    v0: number,
+    x1: number,
+    y1: number,
+    u1: number,
+    v1: number,
+    x2: number,
+    y2: number,
+    u2: number,
+    v2: number
   ) => {
     ctx.save();
     ctx.beginPath();
@@ -158,19 +178,59 @@ function drawTexturedQuad(
 
 /**
  * Generates standard Minecraft box UV coordinates given the top-left origin (u, v)
- * and box dimensions (w, h, d). Matches Mojang's official 64x64 / 64x32 skin layout.
+ * and box dimensions (w, h, d). Matches Mojang's official 64x64 / 64x32 skin & EntityModel layout.
  */
-function mcBoxUvs(u: number, v: number, w: number, h: number, d: number): Record<FaceSide, UvRect> {
+function mcBoxUvs(
+  u: number,
+  v: number,
+  w: number,
+  h: number,
+  d: number,
+  mirror = false
+): Record<FaceSide, UvRect> {
+  if (!mirror) {
+    return {
+      top: { x: u + d, y: v, w, h: d },
+      bottom: { x: u + d + w, y: v, w, h: d },
+      left: { x: u, y: v + d, w: d, h },
+      front: { x: u + d, y: v + d, w, h },
+      right: { x: u + d + w, y: v + d, w: d, h },
+      back: { x: u + d + w + d, y: v + d, w, h },
+    };
+  }
   return {
-    top: { x: u + d, y: v, w, h: d },
-    bottom: { x: u + d + w, y: v, w, h: d },
-    // Note: in our camera space, -X is viewer-left when looking at front (-Z),
-    // which corresponds to the player's RIGHT side; +X is the player's LEFT side.
-    left: { x: u, y: v + d, w: d, h },           // -X face (player's right)
-    front: { x: u + d, y: v + d, w, h },          // -Z face (player's front)
-    right: { x: u + d + w, y: v + d, w: d, h },   // +X face (player's left)
-    back: { x: u + d + w + d, y: v + d, w, h },   // +Z face (player's back)
+    top: { x: u + d + w, y: v, w: -w, h: d },
+    bottom: { x: u + d + w + w, y: v, w: -w, h: d },
+    right: { x: u + d, y: v + d, w: -d, h },
+    front: { x: u + d + w, y: v + d, w: -w, h },
+    left: { x: u + d + w + d, y: v + d, w: -d, h },
+    back: { x: u + d + w + d + w, y: v + d, w: -w, h },
   };
+}
+
+/**
+ * Evaluates a point through a bone and all of its ancestor bones up to the root.
+ */
+function transformPointThroughBoneChain(
+  localPt: Vec3,
+  bone: ParsedJavaBone,
+  boneByVar: Map<string, ParsedJavaBone>
+): Vec3 {
+  let pt: Vec3 = { ...localPt };
+  let cur: ParsedJavaBone | undefined = bone;
+  const visited = new Set<string>();
+  while (cur && !visited.has(cur.varName)) {
+    visited.add(cur.varName);
+    const [rx, ry, rz] = cur.rotation;
+    pt = rotateLocal(pt, rx, ry, rz);
+    pt = {
+      x: pt.x + cur.pivot[0],
+      y: pt.y + cur.pivot[1],
+      z: pt.z + cur.pivot[2],
+    };
+    cur = cur.parentVar ? boneByVar.get(cur.parentVar) : undefined;
+  }
+  return pt;
 }
 
 export const CapePreview3D: React.FC<CapePreview3DProps> = ({
@@ -181,9 +241,24 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
   skinUrl,
   cosmeticCategory,
   cosmeticColor,
+  javaModels,
+  modelTextureDataUrl,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  // Default to front 3/4 view when previewing non-cape cosmetics, back 3/4 view for capes/wings/cloaks
+
+  // Parse the primary .java model file if provided
+  const parsedJavaModel: ParsedJavaModel | null = useMemo(() => {
+    if (!javaModels || javaModels.length === 0) return null;
+    for (const jm of javaModels) {
+      if (!jm?.content) continue;
+      const parsed = parseJavaModelGeometry(jm.content);
+      if (parsed.totalCubes > 0) return parsed;
+    }
+    return null;
+  }, [javaModels]);
+
+  const hasJava3dModel = Boolean(parsedJavaModel && parsedJavaModel.totalCubes > 0);
+
   const isBackItem =
     Boolean(capeDataUrl) ||
     cosmeticCategory === 'cape' ||
@@ -192,8 +267,11 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
 
   const [yaw, setYaw] = useState(isBackItem ? Math.PI * 0.85 : 0.35);
   const [pitch, setPitch] = useState(-0.14);
+  const [zoomDist, setZoomDist] = useState(66);
   const [walking, setWalking] = useState(true);
+  const [showPlayer, setShowPlayer] = useState(true);
   const [capeImg, setCapeImg] = useState<HTMLImageElement | null>(null);
+  const [modelTexImg, setModelTexImg] = useState<HTMLImageElement | null>(null);
   const [skinImg, setSkinImg] = useState<HTMLImageElement | null>(null);
   const [skinSlim, setSkinSlim] = useState(false);
   const [loadedSkinName, setLoadedSkinName] = useState<string | null>(null);
@@ -204,10 +282,9 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     lastY: 0,
   });
 
-  // Switch camera angle gently when user switches between a cape/wings and a front cosmetic (hat/aura)
   useEffect(() => {
-    setYaw(isBackItem ? Math.PI * 0.85 : 0.35);
-  }, [isBackItem]);
+    setYaw(isBackItem && !hasJava3dModel ? Math.PI * 0.85 : 0.42);
+  }, [isBackItem, hasJava3dModel]);
 
   // Load cape texture
   useEffect(() => {
@@ -219,6 +296,17 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     img.onload = () => setCapeImg(img);
     img.src = capeDataUrl;
   }, [capeDataUrl]);
+
+  // Load .java model UV texture PNG
+  useEffect(() => {
+    if (!modelTextureDataUrl) {
+      setModelTexImg(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => setModelTexImg(img);
+    img.src = modelTextureDataUrl;
+  }, [modelTextureDataUrl]);
 
   // Fetch & load the player's official Minecraft skin via main process (zero CORS issues)
   useEffect(() => {
@@ -256,6 +344,50 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     };
   }, [skinUuid, skinUsername, skinUrl]);
 
+  // Precompute bounding box of parsed .java model so standalone "Model Only" view auto-centers cleanly
+  const javaModelBounds = useMemo(() => {
+    if (!parsedJavaModel || parsedJavaModel.totalCubes === 0) return null;
+    const boneByVar = new Map<string, ParsedJavaBone>();
+    for (const b of parsedJavaModel.bones) boneByVar.set(b.varName, b);
+
+    let minX = Infinity,
+      minY = Infinity,
+      minZ = Infinity;
+    let maxX = -Infinity,
+      maxY = -Infinity,
+      maxZ = -Infinity;
+
+    for (const bone of parsedJavaModel.bones) {
+      for (const cube of bone.cubes) {
+        const [ox, oy, oz] = cube.origin;
+        const [sw, sh, sd] = cube.size;
+        const inf = cube.inflate;
+        const xs = [ox - inf, ox + sw + inf];
+        const ys = [oy - inf, oy + sh + inf];
+        const zs = [oz - inf, oz + sd + inf];
+        for (const x of xs) {
+          for (const y of ys) {
+            for (const z of zs) {
+              const p = transformPointThroughBoneChain({ x, y, z }, bone, boneByVar);
+              if (p.x < minX) minX = p.x;
+              if (p.y < minY) minY = p.y;
+              if (p.z < minZ) minZ = p.z;
+              if (p.x > maxX) maxX = p.x;
+              if (p.y > maxY) maxY = p.y;
+              if (p.z > maxZ) maxZ = p.z;
+            }
+          }
+        }
+      }
+    }
+    if (!Number.isFinite(minX)) return null;
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const cz = (minZ + maxZ) / 2;
+    const maxSpan = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 8);
+    return { cx, cy, cz, maxSpan, minY, maxY };
+  }, [parsedJavaModel]);
+
   useEffect(() => {
     let rafId = 0;
     const start = performance.now();
@@ -287,101 +419,105 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
       const armW = skinSlim ? 3 : 4;
       const armPivotX = 4 + armW / 2;
 
-      const boxes: BoxSpec[] = [
-        // Head (base)
-        {
-          id: 'head',
-          size: [8, 8, 8],
-          pivot: [0, -10, 0],
-          offset: [0, -4, 0],
-          color: '#d8b49c',
-          shadeColor: '#3b241a',
-          skinUvs: mcBoxUvs(0, 0, 8, 8, 8),
-        },
-        // Torso (base)
-        {
-          id: 'torso',
-          size: [8, 12, 4],
-          pivot: [0, -10, 0],
-          offset: [0, 6, 0],
-          color: '#2b1518',
-          shadeColor: '#1d0e10',
-          skinUvs: mcBoxUvs(16, 16, 8, 12, 4),
-        },
-        // Right Arm (-X side)
-        {
-          id: 'rarm',
-          size: [armW, 12, 4],
-          pivot: [-armPivotX, -8, 0],
-          offset: [0, 4, 0],
-          rotX: -limbSwing,
-          color: '#3b181d',
-          shadeColor: '#250f12',
-          skinUvs: mcBoxUvs(40, 16, armW, 12, 4),
-        },
-        // Left Arm (+X side)
-        {
-          id: 'larm',
-          size: [armW, 12, 4],
-          pivot: [armPivotX, -8, 0],
-          offset: [0, 4, 0],
-          rotX: limbSwing,
-          color: '#3b181d',
-          shadeColor: '#250f12',
-          skinUvs: isModern64 ? mcBoxUvs(32, 48, armW, 12, 4) : mcBoxUvs(40, 16, armW, 12, 4),
-        },
-        // Right Leg (-X side)
-        {
-          id: 'rleg',
-          size: [4, 12, 4],
-          pivot: [-2, 2, 0],
-          offset: [0, 6, 0],
-          rotX: limbSwing,
-          color: '#1b1a20',
-          shadeColor: '#121116',
-          skinUvs: mcBoxUvs(0, 16, 4, 12, 4),
-        },
-        // Left Leg (+X side)
-        {
-          id: 'lleg',
-          size: [4, 12, 4],
-          pivot: [2, 2, 0],
-          offset: [0, 6, 0],
-          rotX: -limbSwing,
-          color: '#1b1a20',
-          shadeColor: '#121116',
-          skinUvs: isModern64 ? mcBoxUvs(16, 48, 4, 12, 4) : mcBoxUvs(0, 16, 4, 12, 4),
-        },
-      ];
+      const boxes: BoxSpec[] = [];
 
-      // 2nd-layer skin overlays (Hat/Hair + Jacket) when a real Minecraft skin is loaded
-      if (skinImg) {
-        boxes.push({
-          id: 'head-hat',
-          size: [8.7, 8.7, 8.7],
-          pivot: [0, -10, 0],
-          offset: [0, -4, 0],
-          color: 'transparent',
-          shadeColor: 'transparent',
-          skinUvs: mcBoxUvs(32, 0, 8, 8, 8),
-          isOverlay: true,
-        });
-        if (isModern64) {
-          boxes.push({
-            id: 'torso-jacket',
-            size: [8.5, 12.5, 4.5],
+      if (showPlayer || !hasJava3dModel) {
+        boxes.push(
+          // Head (base)
+          {
+            id: 'head',
+            size: [8, 8, 8],
+            pivot: [0, -10, 0],
+            offset: [0, -4, 0],
+            color: '#d8b49c',
+            shadeColor: '#3b241a',
+            skinUvs: mcBoxUvs(0, 0, 8, 8, 8),
+          },
+          // Torso (base)
+          {
+            id: 'torso',
+            size: [8, 12, 4],
             pivot: [0, -10, 0],
             offset: [0, 6, 0],
+            color: '#2b1518',
+            shadeColor: '#1d0e10',
+            skinUvs: mcBoxUvs(16, 16, 8, 12, 4),
+          },
+          // Right Arm (-X side)
+          {
+            id: 'rarm',
+            size: [armW, 12, 4],
+            pivot: [-armPivotX, -8, 0],
+            offset: [0, 4, 0],
+            rotX: -limbSwing,
+            color: '#3b181d',
+            shadeColor: '#250f12',
+            skinUvs: mcBoxUvs(40, 16, armW, 12, 4),
+          },
+          // Left Arm (+X side)
+          {
+            id: 'larm',
+            size: [armW, 12, 4],
+            pivot: [armPivotX, -8, 0],
+            offset: [0, 4, 0],
+            rotX: limbSwing,
+            color: '#3b181d',
+            shadeColor: '#250f12',
+            skinUvs: isModern64 ? mcBoxUvs(32, 48, armW, 12, 4) : mcBoxUvs(40, 16, armW, 12, 4),
+          },
+          // Right Leg (-X side)
+          {
+            id: 'rleg',
+            size: [4, 12, 4],
+            pivot: [-2, 2, 0],
+            offset: [0, 6, 0],
+            rotX: limbSwing,
+            color: '#1b1a20',
+            shadeColor: '#121116',
+            skinUvs: mcBoxUvs(0, 16, 4, 12, 4),
+          },
+          // Left Leg (+X side)
+          {
+            id: 'lleg',
+            size: [4, 12, 4],
+            pivot: [2, 2, 0],
+            offset: [0, 6, 0],
+            rotX: -limbSwing,
+            color: '#1b1a20',
+            shadeColor: '#121116',
+            skinUvs: isModern64 ? mcBoxUvs(16, 48, 4, 12, 4) : mcBoxUvs(0, 16, 4, 12, 4),
+          }
+        );
+
+        // 2nd-layer skin overlays (Hat/Hair + Jacket) when a real Minecraft skin is loaded
+        if (skinImg) {
+          boxes.push({
+            id: 'head-hat',
+            size: [8.7, 8.7, 8.7],
+            pivot: [0, -10, 0],
+            offset: [0, -4, 0],
             color: 'transparent',
             shadeColor: 'transparent',
-            skinUvs: mcBoxUvs(16, 32, 8, 12, 4),
+            skinUvs: mcBoxUvs(32, 0, 8, 8, 8),
             isOverlay: true,
           });
+          if (isModern64) {
+            boxes.push({
+              id: 'torso-jacket',
+              size: [8.5, 12.5, 4.5],
+              pivot: [0, -10, 0],
+              offset: [0, 6, 0],
+              color: 'transparent',
+              shadeColor: 'transparent',
+              skinUvs: mcBoxUvs(16, 32, 8, 12, 4),
+              isOverlay: true,
+            });
+          }
         }
       }
 
-      // Cape Mesh (shown when a cape PNG is provided, or when previewing the Cape category)
-      if (capeImg || cosmeticCategory === 'cape' || (!cosmeticCategory && capeDataUrl !== undefined)) {
+      // Cape Mesh (when no custom .java 3D model is overriding it)
+      if (!hasJava3dModel) {
         if (capeImg || cosmeticCategory === 'cape') {
           boxes.push({
             id: 'cape',
@@ -394,74 +530,74 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             isCape: true,
           });
         }
-      }
 
-      // 3D Preview Meshes for Non-Cape Cosmetics
-      if (cosmeticCategory === 'wings') {
-        const flap = walking ? Math.sin(t * 1.4) * 0.22 : 0.08;
-        boxes.push(
-          {
-            id: 'wing-l',
-            size: [11, 14, 1],
-            pivot: [1.5, -7, 2.5],
-            offset: [5.5, 1, 0],
-            rotY: -0.45 - flap,
-            rotZ: -0.18,
-            color: accent,
-            shadeColor: '#1f0b0e',
-            alpha: 0.92,
-          },
-          {
-            id: 'wing-r',
-            size: [11, 14, 1],
-            pivot: [-1.5, -7, 2.5],
-            offset: [-5.5, 1, 0],
-            rotY: 0.45 + flap,
-            rotZ: 0.18,
-            color: accent,
-            shadeColor: '#1f0b0e',
-            alpha: 0.92,
-          }
-        );
-      } else if (cosmeticCategory === 'hat') {
-        boxes.push(
-          {
-            id: 'crown-base',
-            size: [9.4, 2.2, 9.4],
-            pivot: [0, -18.5, 0],
-            offset: [0, 0, 0],
-            color: accent,
-            shadeColor: '#451015',
-          },
-          {
-            id: 'crown-top',
-            size: [6.4, 2.2, 6.4],
-            pivot: [0, -20.5, 0],
-            offset: [0, 0, 0],
-            color: accent,
-            shadeColor: '#2a090c',
-          }
-        );
-      } else if (cosmeticCategory === 'cloak') {
-        boxes.push(
-          {
-            id: 'cloak-shoulders',
-            size: [12.5, 3, 6],
-            pivot: [0, -9.5, 0.4],
-            offset: [0, 0, 0],
-            color: accent,
-            shadeColor: '#2a090c',
-          },
-          {
-            id: 'cloak-back',
-            size: [11, 17, 1.2],
-            pivot: [0, -9, 2.4],
-            offset: [0, 8.5, 0.5],
-            rotX: capeLift * 0.85,
-            color: accent,
-            shadeColor: '#20070a',
-          }
-        );
+        // Generic 3D Preview Meshes when no .java model is attached
+        if (cosmeticCategory === 'wings') {
+          const flap = walking ? Math.sin(t * 1.4) * 0.22 : 0.08;
+          boxes.push(
+            {
+              id: 'wing-l',
+              size: [11, 14, 1],
+              pivot: [1.5, -7, 2.5],
+              offset: [5.5, 1, 0],
+              rotY: -0.45 - flap,
+              rotZ: -0.18,
+              color: accent,
+              shadeColor: '#1f0b0e',
+              alpha: 0.92,
+            },
+            {
+              id: 'wing-r',
+              size: [11, 14, 1],
+              pivot: [-1.5, -7, 2.5],
+              offset: [-5.5, 1, 0],
+              rotY: 0.45 + flap,
+              rotZ: 0.18,
+              color: accent,
+              shadeColor: '#1f0b0e',
+              alpha: 0.92,
+            }
+          );
+        } else if (cosmeticCategory === 'hat') {
+          boxes.push(
+            {
+              id: 'crown-base',
+              size: [9.4, 2.2, 9.4],
+              pivot: [0, -18.5, 0],
+              offset: [0, 0, 0],
+              color: accent,
+              shadeColor: '#451015',
+            },
+            {
+              id: 'crown-top',
+              size: [6.4, 2.2, 6.4],
+              pivot: [0, -20.5, 0],
+              offset: [0, 0, 0],
+              color: accent,
+              shadeColor: '#2a090c',
+            }
+          );
+        } else if (cosmeticCategory === 'cloak') {
+          boxes.push(
+            {
+              id: 'cloak-shoulders',
+              size: [12.5, 3, 6],
+              pivot: [0, -9.5, 0.4],
+              offset: [0, 0, 0],
+              color: accent,
+              shadeColor: '#2a090c',
+            },
+            {
+              id: 'cloak-back',
+              size: [11, 17, 1.2],
+              pivot: [0, -9, 2.4],
+              offset: [0, 8.5, 0.5],
+              rotX: capeLift * 0.85,
+              color: accent,
+              shadeColor: '#20070a',
+            }
+          );
+        }
       }
 
       interface FaceToDraw {
@@ -472,20 +608,22 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         alpha: number;
         capeFace?: 'front' | 'back';
         skinUv?: UvRect;
+        modelUv?: UvRect;
         isOverlay?: boolean;
       }
 
       const faces: FaceToDraw[] = [];
 
       const faceDefs: Array<{ indices: [number, number, number, number]; side: FaceSide }> = [
-        { indices: [0, 1, 2, 3], side: 'front' },  // -Z
-        { indices: [5, 4, 7, 6], side: 'back' },   // +Z
-        { indices: [4, 0, 3, 7], side: 'left' },   // -X
-        { indices: [1, 5, 6, 2], side: 'right' },  // +X
-        { indices: [4, 5, 1, 0], side: 'top' },    // -Y
+        { indices: [0, 1, 2, 3], side: 'front' }, // -Z
+        { indices: [5, 4, 7, 6], side: 'back' }, // +Z
+        { indices: [4, 0, 3, 7], side: 'left' }, // -X
+        { indices: [1, 5, 6, 2], side: 'right' }, // +X
+        { indices: [4, 5, 1, 0], side: 'top' }, // -Y
         { indices: [3, 2, 6, 7], side: 'bottom' }, // +Y
       ];
 
+      // 1) Push player + cape/fallback faces
       for (const box of boxes) {
         const [bw, bh, bd] = box.size;
         const hw = bw / 2;
@@ -521,7 +659,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           return rotateCamera(world, pitch, yaw);
         });
 
-        const projected = worldVerts.map((v) => project(v, w, h));
+        const projected = worldVerts.map((v) => project(v, w, h, zoomDist));
 
         for (const fd of faceDefs) {
           const [i0, i1, i2, i3] = fd.indices;
@@ -533,8 +671,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           const cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
           if (cross <= 0) continue;
 
-          // Bias overlay slightly closer so hat/jacket always draws cleanly over base skin
-          const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - (box.isOverlay ? 0.35 : 0);
+          const avgDepth =
+            (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - (box.isOverlay ? 0.35 : 0);
           const fill =
             fd.side === 'top' && box.id === 'head'
               ? '#2c1812'
@@ -561,16 +699,125 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         }
       }
 
+      // 2) Push REAL .java 3D model cuboids (evaluated through full bone hierarchy!)
+      if (parsedJavaModel && parsedJavaModel.totalCubes > 0) {
+        const boneByVar = new Map<string, ParsedJavaBone>();
+        for (const b of parsedJavaModel.bones) boneByVar.set(b.varName, b);
+
+        // In standalone "Model Only" mode, auto-center and fit the model cleanly in the viewport.
+        // In "On Player" mode, shift by y - 10 so standard Minecraft EntityModel y=24 aligns with player feet y=+14.
+        const fitScale =
+          !showPlayer && javaModelBounds
+            ? Math.min(2.2, Math.max(0.45, 24 / javaModelBounds.maxSpan))
+            : 1;
+        const centerOffsetX = !showPlayer && javaModelBounds ? -javaModelBounds.cx : 0;
+        const centerOffsetY = !showPlayer && javaModelBounds ? -javaModelBounds.cy : -10;
+        const centerOffsetZ = !showPlayer && javaModelBounds ? -javaModelBounds.cz : 0;
+        const idleBob = walking && !showPlayer ? Math.sin(t) * 0.6 : 0;
+
+        for (const bone of parsedJavaModel.bones) {
+          for (const cube of bone.cubes) {
+            const [ox, oy, oz] = cube.origin;
+            const [sw, sh, sd] = cube.size;
+            const inf = cube.inflate;
+            const x0 = ox - inf;
+            const x1 = ox + sw + inf;
+            const y0 = oy - inf;
+            const y1 = oy + sh + inf;
+            const z0 = oz - inf;
+            const z1 = oz + sd + inf;
+
+            const localVerts: Vec3[] = [
+              { x: x0, y: y0, z: z0 }, // 0: front-top-left
+              { x: x1, y: y0, z: z0 }, // 1: front-top-right
+              { x: x1, y: y1, z: z0 }, // 2: front-bottom-right
+              { x: x0, y: y1, z: z0 }, // 3: front-bottom-left
+              { x: x0, y: y0, z: z1 }, // 4: back-top-left
+              { x: x1, y: y0, z: z1 }, // 5: back-top-right
+              { x: x1, y: y1, z: z1 }, // 6: back-bottom-right
+              { x: x0, y: y1, z: z1 }, // 7: back-bottom-left
+            ];
+
+            const worldVerts = localVerts.map((lv) => {
+              const p = transformPointThroughBoneChain(lv, bone, boneByVar);
+              const aligned: Vec3 = {
+                x: (p.x + centerOffsetX) * fitScale,
+                y: (p.y + centerOffsetY) * fitScale + idleBob,
+                z: (p.z + centerOffsetZ) * fitScale,
+              };
+              return rotateCamera(aligned, pitch, yaw);
+            });
+
+            const projected = worldVerts.map((v) => project(v, w, h, zoomDist));
+            const uvs = mcBoxUvs(cube.uv[0], cube.uv[1], sw, sh, sd, cube.mirror);
+
+            for (const fd of faceDefs) {
+              const [i0, i1, i2, i3] = fd.indices;
+              const p0 = projected[i0];
+              const p1 = projected[i1];
+              const p2 = projected[i2];
+              const p3 = projected[i3];
+
+              const cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
+              // Render flat 0-thickness planes (like thin wings/feathers) from both sides
+              const isFlat = sw === 0 || sh === 0 || sd === 0;
+              if (!isFlat && cross <= 0) continue;
+
+              const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - 0.1;
+              const fill =
+                fd.side === 'top'
+                  ? accent
+                  : fd.side === 'bottom'
+                    ? '#230a0e'
+                    : fd.side === 'back' || fd.side === 'left' || fd.side === 'right'
+                      ? '#52151d'
+                      : accent;
+
+              faces.push({
+                pts: [p0, p1, p2, p3],
+                avgDepth,
+                fill,
+                stroke: modelTexImg ? 'transparent' : 'rgba(0,0,0,0.3)',
+                alpha: 1,
+                modelUv: uvs[fd.side],
+              });
+            }
+          }
+        }
+      }
+
       faces.sort((a, b) => b.avgDepth - a.avgDepth);
 
       const skinScaleX = skinImg ? skinImg.width / 64 : 1;
-      const skinScaleY = skinImg ? (skinImg.height >= skinImg.width ? skinImg.height / 64 : skinImg.height / 32) : 1;
+      const skinScaleY = skinImg
+        ? skinImg.height >= skinImg.width
+          ? skinImg.height / 64
+          : skinImg.height / 32
+        : 1;
+
+      const modelTexW = parsedJavaModel?.textureWidth || modelTexImg?.width || 64;
+      const modelTexH = parsedJavaModel?.textureHeight || modelTexImg?.height || 64;
+      const modelScaleX = modelTexImg ? modelTexImg.width / modelTexW : 1;
+      const modelScaleY = modelTexImg ? modelTexImg.height / modelTexH : 1;
 
       for (const f of faces) {
         ctx.save();
         ctx.globalAlpha = f.alpha;
 
-        if (f.capeFace && capeImg) {
+        if (f.modelUv && modelTexImg) {
+          drawTexturedQuad(
+            ctx,
+            modelTexImg,
+            f.modelUv.x * modelScaleX,
+            f.modelUv.y * modelScaleY,
+            f.modelUv.w * modelScaleX,
+            f.modelUv.h * modelScaleY,
+            f.pts[0],
+            f.pts[1],
+            f.pts[2],
+            f.pts[3]
+          );
+        } else if (f.capeFace && capeImg) {
           const scaleX = capeImg.width / 64;
           const scaleY = capeImg.height / 32;
           const sx = (f.capeFace === 'front' ? 1 : 12) * scaleX;
@@ -607,15 +854,19 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         ctx.restore();
       }
 
-      // Orbiting Ember Aura Particles when previewing an Aura cosmetic
-      if (cosmeticCategory === 'aura') {
+      // Orbiting Ember Aura Particles when previewing an Aura cosmetic (without a custom .java override)
+      if (!hasJava3dModel && cosmeticCategory === 'aura') {
         const pt = (now - start) * 0.0025;
         for (let i = 0; i < 14; i++) {
           const angle = pt + (i * Math.PI * 2) / 14;
           const radius = 11 + Math.sin(pt * 2 + i) * 2.5;
           const py = -12 + ((i * 2.4 + pt * 5) % 26);
-          const world = rotateCamera({ x: Math.cos(angle) * radius, y: py, z: Math.sin(angle) * radius }, pitch, yaw);
-          const proj = project(world, w, h);
+          const world = rotateCamera(
+            { x: Math.cos(angle) * radius, y: py, z: Math.sin(angle) * radius },
+            pitch,
+            yaw
+          );
+          const proj = project(world, w, h, zoomDist);
           const size = Math.max(2, 160 / proj.depth);
           ctx.fillStyle = accent;
           ctx.globalAlpha = 0.85;
@@ -629,20 +880,48 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
 
     rafId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(rafId);
-  }, [yaw, pitch, walking, capeImg, skinImg, skinSlim, cosmeticCategory, cosmeticColor, capeDataUrl]);
+  }, [
+    yaw,
+    pitch,
+    zoomDist,
+    walking,
+    showPlayer,
+    capeImg,
+    modelTexImg,
+    skinImg,
+    skinSlim,
+    cosmeticCategory,
+    cosmeticColor,
+    capeDataUrl,
+    parsedJavaModel,
+    hasJava3dModel,
+    javaModelBounds,
+  ]);
 
   return (
     <div className="card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="row-between" style={{ gap: 6, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontWeight: 700, fontSize: 13.5 }}>
-            3D Model Preview {loadedSkinName ? `• ${loadedSkinName}` : ''}
+            {hasJava3dModel ? '3D Java Model Preview' : '3D Model Preview'}{' '}
+            {showPlayer && loadedSkinName ? `• ${loadedSkinName}` : ''}
           </div>
           <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-            {capeName ? `Previewing: ${capeName}` : 'Drag to rotate 360°'}
+            {capeName ? `Previewing: ${capeName}` : 'Drag to rotate 360° • Scroll to zoom'}
           </div>
         </div>
-        <div className="row" style={{ gap: 5 }}>
+        <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+          {hasJava3dModel && (
+            <button
+              type="button"
+              className={`btn btn-sm ${!showPlayer ? 'btn-primary' : ''}`}
+              onClick={() => setShowPlayer((v) => !v)}
+              title={showPlayer ? 'Switch to standalone .java 3D model view' : 'Show on Minecraft player skin'}
+            >
+              {showPlayer ? <Box size={13} /> : <User size={13} />}
+              {showPlayer ? 'Model Only' : 'On Player'}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-sm"
@@ -667,7 +946,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             type="button"
             className={`btn btn-sm ${walking ? 'btn-primary' : ''}`}
             onClick={() => setWalking((v) => !v)}
-            title="Toggle walking animation"
+            title="Toggle animation"
           >
             <Footprints size={13} />
           </button>
@@ -675,8 +954,9 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             type="button"
             className="btn btn-sm"
             onClick={() => {
-              setYaw(isBackItem ? Math.PI * 0.85 : 0.35);
+              setYaw(isBackItem && !hasJava3dModel ? Math.PI * 0.85 : 0.42);
               setPitch(-0.14);
+              setZoomDist(66);
             }}
             title="Reset camera"
           >
@@ -698,6 +978,10 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           cursor: 'grab',
           display: 'block',
         }}
+        onWheel={(e) => {
+          e.preventDefault();
+          setZoomDist((prev) => Math.max(34, Math.min(120, prev + (e.deltaY > 0 ? 5 : -5))));
+        }}
         onMouseDown={(e) => {
           draggingRef.current = { active: true, lastX: e.clientX, lastY: e.clientY };
         }}
@@ -708,7 +992,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           draggingRef.current.lastX = e.clientX;
           draggingRef.current.lastY = e.clientY;
           setYaw((prev) => prev - dx * 0.012);
-          setPitch((prev) => Math.max(-0.9, Math.min(0.6, prev + dy * 0.01)));
+          setPitch((prev) => Math.max(-1.1, Math.min(0.9, prev + dy * 0.01)));
         }}
         onMouseUp={() => {
           draggingRef.current.active = false;
@@ -717,6 +1001,19 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           draggingRef.current.active = false;
         }}
       />
+
+      {hasJava3dModel && parsedJavaModel && (
+        <div className="row-between" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+          <span>
+            <code>{parsedJavaModel.className}.java</code> • {parsedJavaModel.bones.length} bones •{' '}
+            {parsedJavaModel.totalCubes} cuboids
+          </span>
+          <span>
+            UV {parsedJavaModel.textureWidth}×{parsedJavaModel.textureHeight}
+            {modelTexImg ? ' • Textured' : ' • No PNG'}
+          </span>
+        </div>
+      )}
     </div>
   );
 };
