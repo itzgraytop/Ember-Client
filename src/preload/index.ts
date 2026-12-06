@@ -13,6 +13,8 @@ import type {
   ContentSearchResult,
   ContentVersion,
   CosmeticCategory,
+  CosmeticCategoryDef,
+  CosmeticRarityDef,
   CosmeticsStoreState,
   CrashAnalysis,
   DeviceCodePrompt,
@@ -31,6 +33,7 @@ import type {
   Profile,
   ProfileFolder,
   ProviderStatus,
+  ScannedCosmeticZip,
   SocialChannel,
   SocialChannelMessagesResponse,
   SocialHubState,
@@ -203,7 +206,15 @@ export interface EmberBridgeApi {
       username: string;
       optedIn: boolean;
     }) => Promise<PlayerCosmeticInventory>;
+    createCategory: (label: string, actor: string) => Promise<CosmeticCategoryDef>;
+    deleteCategory: (id: string) => Promise<void>;
+    createRarity: (label: string, color: string, actor: string) => Promise<CosmeticRarityDef>;
+    deleteRarity: (id: string) => Promise<void>;
+    openImportFolder: () => Promise<string>;
+    scanImportZips: () => Promise<{ folderPath: string; zips: ScannedCosmeticZip[] }>;
+    pickImportZip: () => Promise<ScannedCosmeticZip | null>;
     onUpdated: (cb: () => void) => () => void;
+    onImportsUpdated: (cb: () => void) => () => void;
   };
   launch: {
     start: (profileId: string) => Promise<boolean>;
@@ -425,7 +436,15 @@ const api: EmberBridgeApi = {
     purchaseOrClaim: (params) => ipcRenderer.invoke('store:purchaseOrClaim', params),
     equip: (params) => ipcRenderer.invoke('store:equip', params),
     setOptIn: (params) => ipcRenderer.invoke('store:setOptIn', params),
+    createCategory: (label, actor) => ipcRenderer.invoke('store:createCategory', label, actor),
+    deleteCategory: (id) => ipcRenderer.invoke('store:deleteCategory', id),
+    createRarity: (label, color, actor) => ipcRenderer.invoke('store:createRarity', label, color, actor),
+    deleteRarity: (id) => ipcRenderer.invoke('store:deleteRarity', id),
+    openImportFolder: () => ipcRenderer.invoke('store:openImportFolder'),
+    scanImportZips: () => ipcRenderer.invoke('store:scanImportZips'),
+    pickImportZip: () => ipcRenderer.invoke('store:pickImportZip'),
     onUpdated: (cb) => subscribe('store:updated', () => cb()),
+    onImportsUpdated: (cb) => subscribe('store:importsUpdated', () => cb()),
   },
   launch: {
     start: (profileId) => ipcRenderer.invoke('launch:start', profileId),

@@ -1,14 +1,26 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import AdmZip from 'adm-zip';
 import type {
   CosmeticCategory,
+  CosmeticCategoryDef,
+  CosmeticJavaModelFile,
   CosmeticRarity,
+  CosmeticRarityDef,
   CosmeticsStoreState,
   PlayerCosmeticInventory,
+  ScannedCosmeticZip,
+  ScannedZipTextureEntry,
   StoreAuditEntry,
   StoreCosmeticItem,
 } from '../../shared/types';
+import {
+  DEFAULT_COSMETIC_CATEGORIES,
+  DEFAULT_COSMETIC_RARITIES,
+  mergeCosmeticCategories,
+  mergeCosmeticRarities,
+} from '../../shared/defaults';
 import {
   appendLauncherLog,
   getAppPaths,
@@ -23,6 +35,8 @@ interface LocalStoreDb {
   items: StoreCosmeticItem[];
   inventories: PlayerCosmeticInventory[];
   auditLog: StoreAuditEntry[];
+  customCategories?: CosmeticCategoryDef[];
+  customRarities?: CosmeticRarityDef[];
 }
 
 export interface CreateStoreItemInput {
@@ -36,6 +50,8 @@ export interface CreateStoreItemInput {
   checkoutUrl?: string;
   textureDataUrl?: string | null;
   previewColor?: string;
+  sourceZipName?: string;
+  javaModels?: CosmeticJavaModelFile[];
 }
 
 export interface UpdateStoreItemInput {
@@ -50,12 +66,178 @@ export interface UpdateStoreItemInput {
   checkoutUrl?: string;
   textureDataUrl?: string | null;
   previewColor?: string;
+  sourceZipName?: string;
+  javaModels?: CosmeticJavaModelFile[];
 }
 
 function getCosmeticsDir(): string {
   const dir = path.join(getAppPaths().root, 'cosmetics');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+export function getCosmeticImportsDir(): string {
+  const dir = path.join(getCosmeticsDir(), 'imports');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function slugifyId(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+}
+
+function humanizeFileName(raw: string): string {
+  return raw
+    .replace(/\.zip$/i, '')
+    .replace(/\.java$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function parseJavaModelMetadata(fileName: string, content: string): CosmeticJavaModelFile {
+  const classMatch = content.match(/\bclass\s+([A-Za-z0-9_]+)/);
+  const className = classMatch?.[1];
+
+  let textureWidth: number | undefined;
+  let textureHeight: number | undefined;
+  const texFnMatch =
+    content.match(/TexturedModelData\.of\([^,]+,\s*(\d+)\s*,\s*(\d+)\s*\)/) ??
+    content.match(/LayerDefinition\.create\([^,]+,\s*(\d+)\s*,\s*(\d+)\s*\)/);
+  if (texFnMatch) {
+    textureWidth = parseInt(texFnMatch[1], 10);
+    textureHeight = parseInt(texFnMatch[2], 10);
+  } else {
+    const wMatch = content.match(/\b(?:textureWidth|texWidth)\s*=\s*(\d+)/);
+    const hMatch = content.match(/\b(?:textureHeight|texHeight)\s*=\s*(\d+)/);
+    if (wMatch) textureWidth = parseInt(wMatch[1], 10);
+    if (hMatch) textureHeight = parseInt(hMatch[1], 10);
+  }
+
+  const partSet = new Set<string>();
+  const childRegex = /(?:addChild|addOrReplaceChild)\(\s*"([^"]+)"/g;
+  let m: RegExpExecArray | null;
+  while ((m = childRegex.exec(content)) !== null && partSet.size < 24) {
+    partSet.add(m[1]);
+  }
+  if (partSet.size === 0) {
+    const fieldRegex = /\b(?:ModelPart|ModelRenderer)\s+([A-Za-z0-9_]+)/g;
+    while ((m = fieldRegex.exec(content)) !== null && partSet.size < 24) {
+      partSet.add(m[1]);
+    }
+  }
+
+  return {
+    fileName,
+    className,
+    textureWidth,
+    textureHeight,
+    partNames: Array.from(partSet),
+    content,
+  };
+}
+
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+export function parseCosmeticZipFile(zipFilePath: string): ScannedCosmeticZip {
+  const stat = fs.statSync(zipFilePath);
+  const zipFileName = path.basename(zipFilePath);
+  const javaModels: CosmeticJavaModelFile[] = [];
+  const textures: ScannedZipTextureEntry[] = [];
+  const warnings: string[] = [];
+
+  try {
+    const zip = new AdmZip(zipFilePath);
+    for (const entry of zip.getEntries()) {
+      if (entry.isDirectory) continue;
+      const entryPath = entry.entryName.replace(/\\/g, '/');
+      if (entryPath.startsWith('__MACOSX/') || path.basename(entryPath).startsWith('._')) continue;
+
+      const lower = entryPath.toLowerCase();
+      if (lower.endsWith('.java')) {
+        const buf = entry.getData();
+        if (buf.length > 512 * 1024) {
+          warnings.push(`Skipped ${path.basename(entryPath)} (>512 KB).`);
+          continue;
+        }
+        const text = buf.toString('utf-8');
+        javaModels.push(parseJavaModelMetadata(path.basename(entryPath), text));
+      } else if (lower.endsWith('.png')) {
+        const buf = entry.getData();
+        if (buf.length > 2 * 1024 * 1024) {
+          warnings.push(`Skipped ${path.basename(entryPath)} (>2 MB PNG limit).`);
+          continue;
+        }
+        if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_MAGIC)) {
+          warnings.push(`Skipped ${path.basename(entryPath)} (not a valid PNG).`);
+          continue;
+        }
+        const width = buf.readUInt32BE(16);
+        const height = buf.readUInt32BE(20);
+        textures.push({
+          entryPath,
+          fileName: path.basename(entryPath),
+          width,
+          height,
+          byteSize: buf.length,
+          dataUrl: `data:image/png;base64,${buf.toString('base64')}`,
+        });
+      }
+    }
+  } catch (err) {
+    warnings.push(`Could not read zip archive: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  if (javaModels.length === 0 && textures.length === 0 && warnings.length === 0) {
+    warnings.push('No .java model files or .png textures found inside this .zip.');
+  }
+
+  const suggestedName =
+    humanizeFileName(zipFileName) ||
+    (javaModels[0]?.className ? humanizeFileName(javaModels[0].className) : 'Custom Cosmetic');
+
+  return {
+    zipFileName,
+    zipFilePath,
+    fileSize: stat.size,
+    modifiedAt: stat.mtime.toISOString(),
+    suggestedName,
+    javaModels,
+    textures,
+    warnings,
+  };
+}
+
+export function scanCosmeticImportZips(): { folderPath: string; zips: ScannedCosmeticZip[] } {
+  const folderPath = getCosmeticImportsDir();
+  const entries = fs
+    .readdirSync(folderPath, { withFileTypes: true })
+    .filter((d) => d.isFile() && d.name.toLowerCase().endsWith('.zip'))
+    .map((d) => {
+      const full = path.join(folderPath, d.name);
+      return { full, mtimeMs: fs.statSync(full).mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  const zips = entries.map((e) => parseCosmeticZipFile(e.full));
+  return { folderPath, zips };
+}
+
+export function copyZipIntoImportsFolder(sourceZipPath: string): ScannedCosmeticZip {
+  const importsDir = getCosmeticImportsDir();
+  const base = path.basename(sourceZipPath);
+  const destPath = path.join(importsDir, base);
+  if (path.resolve(sourceZipPath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
+    fs.copyFileSync(sourceZipPath, destPath);
+  }
+  return parseCosmeticZipFile(destPath);
 }
 
 function getDbPath(): string {
@@ -209,34 +391,159 @@ export async function getStoreState(): Promise<CosmeticsStoreState> {
           items: data.items ?? [],
           inventories: data.inventories ?? [],
           auditLog: data.auditLog ?? [],
+          categories: mergeCosmeticCategories(data.customCategories),
+          rarities: mergeCosmeticRarities(data.customRarities),
         };
       }
+      const localFallback = loadLocalStoreDb();
       return {
         mode: 'remote',
         backendUrl: remoteUrl,
         connected: false,
         statusMessage: `Configured store backend returned HTTP ${res.status}. Showing local catalog.`,
-        ...loadLocalStoreDb(),
+        items: localFallback.items ?? [],
+        inventories: localFallback.inventories ?? [],
+        auditLog: localFallback.auditLog ?? [],
+        categories: mergeCosmeticCategories(localFallback.customCategories),
+        rarities: mergeCosmeticRarities(localFallback.customRarities),
       };
     } catch (err) {
+      const localFallback = loadLocalStoreDb();
       return {
         mode: 'remote',
         backendUrl: remoteUrl,
         connected: false,
         statusMessage: `Store backend unreachable (${err instanceof Error ? err.message : 'offline'}). Showing local catalog.`,
-        ...loadLocalStoreDb(),
+        items: localFallback.items ?? [],
+        inventories: localFallback.inventories ?? [],
+        auditLog: localFallback.auditLog ?? [],
+        categories: mergeCosmeticCategories(localFallback.customCategories),
+        rarities: mergeCosmeticRarities(localFallback.customRarities),
       };
     }
   }
 
+  const localDb = loadLocalStoreDb();
   return {
     mode: 'local-dev',
     backendUrl: '',
     connected: false,
     statusMessage:
       'Local Store Mode — items published in Ember Client Studio appear immediately in Ember Client on this PC. Configure an HTTPS backend URL in Settings and real checkout links (Stripe/Tebex/Ko-fi) to sell to other players online.',
-    ...loadLocalStoreDb(),
+    items: localDb.items ?? [],
+    inventories: localDb.inventories ?? [],
+    auditLog: localDb.auditLog ?? [],
+    categories: mergeCosmeticCategories(localDb.customCategories),
+    rarities: mergeCosmeticRarities(localDb.customRarities),
   };
+}
+
+export async function createCosmeticCategory(
+  label: string,
+  _actor: string
+): Promise<CosmeticCategoryDef> {
+  const cleanLabel = label.trim().slice(0, 32);
+  const id = slugifyId(cleanLabel);
+  if (!cleanLabel || !id) throw new Error('Enter a valid category name.');
+  if (DEFAULT_COSMETIC_CATEGORIES.some((c) => c.id === id)) {
+    throw new Error(`Category "${cleanLabel}" already exists as a built-in category.`);
+  }
+
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/categories`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+      body: JSON.stringify({ id, label: cleanLabel }),
+    });
+    if (!res.ok) {
+      throw new Error(`Could not create category (HTTP ${res.status}). Check your Studio Admin Token in Settings.`);
+    }
+    return (await res.json()) as CosmeticCategoryDef;
+  }
+
+  const db = loadLocalStoreDb();
+  db.customCategories = db.customCategories ?? [];
+  const def: CosmeticCategoryDef = { id, label: cleanLabel, builtIn: false };
+  const idx = db.customCategories.findIndex((c) => c.id === id);
+  if (idx >= 0) db.customCategories[idx] = def;
+  else db.customCategories.push(def);
+  saveLocalStoreDb(db);
+  return def;
+}
+
+export async function deleteCosmeticCategory(id: string): Promise<void> {
+  const cleanId = slugifyId(id);
+  if (DEFAULT_COSMETIC_CATEGORIES.some((c) => c.id === cleanId)) {
+    throw new Error('Built-in categories cannot be deleted.');
+  }
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/categories/${encodeURIComponent(cleanId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+    });
+    if (!res.ok) throw new Error(`Could not delete category (HTTP ${res.status}).`);
+    return;
+  }
+  const db = loadLocalStoreDb();
+  db.customCategories = (db.customCategories ?? []).filter((c) => c.id !== cleanId);
+  saveLocalStoreDb(db);
+}
+
+export async function createCosmeticRarity(
+  label: string,
+  color: string,
+  _actor: string
+): Promise<CosmeticRarityDef> {
+  const cleanLabel = label.trim().slice(0, 32);
+  const id = slugifyId(cleanLabel);
+  const cleanColor = /^#[0-9a-fA-F]{6}$/.test(color.trim()) ? color.trim() : '#ef4444';
+  if (!cleanLabel || !id) throw new Error('Enter a valid rarity name.');
+  if (DEFAULT_COSMETIC_RARITIES.some((r) => r.id === id)) {
+    throw new Error(`Rarity "${cleanLabel}" already exists as a built-in rarity.`);
+  }
+
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/rarities`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+      body: JSON.stringify({ id, label: cleanLabel, color: cleanColor }),
+    });
+    if (!res.ok) {
+      throw new Error(`Could not create rarity (HTTP ${res.status}). Check your Studio Admin Token in Settings.`);
+    }
+    return (await res.json()) as CosmeticRarityDef;
+  }
+
+  const db = loadLocalStoreDb();
+  db.customRarities = db.customRarities ?? [];
+  const def: CosmeticRarityDef = { id, label: cleanLabel, color: cleanColor, builtIn: false };
+  const idx = db.customRarities.findIndex((r) => r.id === id);
+  if (idx >= 0) db.customRarities[idx] = def;
+  else db.customRarities.push(def);
+  saveLocalStoreDb(db);
+  return def;
+}
+
+export async function deleteCosmeticRarity(id: string): Promise<void> {
+  const cleanId = slugifyId(id);
+  if (DEFAULT_COSMETIC_RARITIES.some((r) => r.id === cleanId)) {
+    throw new Error('Built-in rarities cannot be deleted.');
+  }
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/rarities/${encodeURIComponent(cleanId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+    });
+    if (!res.ok) throw new Error(`Could not delete rarity (HTTP ${res.status}).`);
+    return;
+  }
+  const db = loadLocalStoreDb();
+  db.customRarities = (db.customRarities ?? []).filter((r) => r.id !== cleanId);
+  saveLocalStoreDb(db);
 }
 
 function validateAndPersistTexture(
@@ -313,6 +620,8 @@ export async function createStoreItem(
     width: tex.width,
     height: tex.height,
     hasTransparency: tex.hasTransparency,
+    sourceZipName: input.sourceZipName,
+    javaModels: input.javaModels && input.javaModels.length > 0 ? input.javaModels : undefined,
     createdAt: now,
     updatedAt: now,
   };
@@ -399,6 +708,8 @@ export async function updateStoreItem(
     featured: input.featured !== undefined ? input.featured : current.featured,
     checkoutUrl: nextCheckout,
     previewColor: input.previewColor ?? current.previewColor,
+    sourceZipName: input.sourceZipName !== undefined ? input.sourceZipName : current.sourceZipName,
+    javaModels: input.javaModels !== undefined ? input.javaModels : current.javaModels,
     ...texInfo,
     updatedAt: new Date().toISOString(),
   };

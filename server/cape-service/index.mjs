@@ -117,11 +117,20 @@ function saveDb(db) {
 }
 
 function loadStoreDb() {
-  if (!fs.existsSync(STORE_DB_FILE)) return { items: [], inventories: [], auditLog: [] };
+  if (!fs.existsSync(STORE_DB_FILE)) {
+    return { items: [], inventories: [], auditLog: [], customCategories: [], customRarities: [] };
+  }
   try {
-    return JSON.parse(fs.readFileSync(STORE_DB_FILE, 'utf-8'));
+    const parsed = JSON.parse(fs.readFileSync(STORE_DB_FILE, 'utf-8'));
+    return {
+      items: Array.isArray(parsed.items) ? parsed.items : [],
+      inventories: Array.isArray(parsed.inventories) ? parsed.inventories : [],
+      auditLog: Array.isArray(parsed.auditLog) ? parsed.auditLog : [],
+      customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
+      customRarities: Array.isArray(parsed.customRarities) ? parsed.customRarities : [],
+    };
   } catch {
-    return { items: [], inventories: [], auditLog: [] };
+    return { items: [], inventories: [], auditLog: [], customCategories: [], customRarities: [] };
   }
 }
 
@@ -906,6 +915,65 @@ const server = http.createServer(async (req, res) => {
       inv.updatedAt = new Date().toISOString();
       saveStoreDb(db);
       return sendJson(res, 200, inv);
+    }
+
+    if (method === 'POST' && pathname === '/api/v1/store/categories') {
+      if (!requireAdminIfConfigured(req, res)) return;
+      const body = await readJsonBody(req);
+      const label = String(body.label || '').trim().slice(0, 32);
+      const rawId = String(body.id || label)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
+      if (!label || !rawId) return sendJson(res, 400, { error: 'Category name is required.' });
+      const db = loadStoreDb();
+      const idx = db.customCategories.findIndex((c) => c.id === rawId);
+      const def = { id: rawId, label, builtIn: false };
+      if (idx >= 0) db.customCategories[idx] = def;
+      else db.customCategories.push(def);
+      saveStoreDb(db);
+      return sendJson(res, 201, def);
+    }
+
+    const storeCatDelMatch = pathname.match(/^\/api\/v1\/store\/categories\/([0-9a-zA-Z_-]+)$/);
+    if (method === 'DELETE' && storeCatDelMatch) {
+      if (!requireAdminIfConfigured(req, res)) return;
+      const catId = storeCatDelMatch[1].toLowerCase();
+      const db = loadStoreDb();
+      db.customCategories = db.customCategories.filter((c) => c.id !== catId);
+      saveStoreDb(db);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (method === 'POST' && pathname === '/api/v1/store/rarities') {
+      if (!requireAdminIfConfigured(req, res)) return;
+      const body = await readJsonBody(req);
+      const label = String(body.label || '').trim().slice(0, 32);
+      const rawId = String(body.id || label)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 32);
+      const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || '')) ? String(body.color) : '#ef4444';
+      if (!label || !rawId) return sendJson(res, 400, { error: 'Rarity name is required.' });
+      const db = loadStoreDb();
+      const idx = db.customRarities.findIndex((r) => r.id === rawId);
+      const def = { id: rawId, label, color, builtIn: false };
+      if (idx >= 0) db.customRarities[idx] = def;
+      else db.customRarities.push(def);
+      saveStoreDb(db);
+      return sendJson(res, 201, def);
+    }
+
+    const storeRarityDelMatch = pathname.match(/^\/api\/v1\/store\/rarities\/([0-9a-zA-Z_-]+)$/);
+    if (method === 'DELETE' && storeRarityDelMatch) {
+      if (!requireAdminIfConfigured(req, res)) return;
+      const rarityId = storeRarityDelMatch[1].toLowerCase();
+      const db = loadStoreDb();
+      db.customRarities = db.customRarities.filter((r) => r.id !== rarityId);
+      saveStoreDb(db);
+      return sendJson(res, 200, { ok: true });
     }
 
     // ---------- Ember Social / Satellite-Style Hub API ----------

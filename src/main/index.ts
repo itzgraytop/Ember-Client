@@ -85,14 +85,21 @@ import {
   uploadCape,
 } from './capes/capeService';
 import {
+  copyZipIntoImportsFolder,
+  createCosmeticCategory,
+  createCosmeticRarity,
   createStoreItem,
+  deleteCosmeticCategory,
+  deleteCosmeticRarity,
   deleteStoreItem,
   equipCosmeticItem,
   fetchRemoteSyncRevision,
+  getCosmeticImportsDir,
   getStoreState,
   grantItemToPlayer,
   purchaseOrClaimStoreItem,
   revokeItemFromPlayer,
+  scanCosmeticImportZips,
   setCosmeticsOptIn,
   updateStoreItem,
   type CreateStoreItemInput,
@@ -626,6 +633,51 @@ function registerIpcHandlers(): void {
       return inv;
     }
   );
+  ipcMain.handle('store:createCategory', async (e, label: string, actor: string) => {
+    assertStudioCaller(e.sender);
+    const def = await createCosmeticCategory(label, actor);
+    broadcastToAll('store:updated', true);
+    return def;
+  });
+  ipcMain.handle('store:deleteCategory', async (e, id: string) => {
+    assertStudioCaller(e.sender);
+    await deleteCosmeticCategory(id);
+    broadcastToAll('store:updated', true);
+  });
+  ipcMain.handle('store:createRarity', async (e, label: string, color: string, actor: string) => {
+    assertStudioCaller(e.sender);
+    const def = await createCosmeticRarity(label, color, actor);
+    broadcastToAll('store:updated', true);
+    return def;
+  });
+  ipcMain.handle('store:deleteRarity', async (e, id: string) => {
+    assertStudioCaller(e.sender);
+    await deleteCosmeticRarity(id);
+    broadcastToAll('store:updated', true);
+  });
+  ipcMain.handle('store:openImportFolder', async (e) => {
+    assertStudioCaller(e.sender);
+    const dir = getCosmeticImportsDir();
+    await shell.openPath(dir);
+    return dir;
+  });
+  ipcMain.handle('store:scanImportZips', (e) => {
+    assertStudioCaller(e.sender);
+    return scanCosmeticImportZips();
+  });
+  ipcMain.handle('store:pickImportZip', async (e) => {
+    assertStudioCaller(e.sender);
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const res = await dialog.showOpenDialog(win!, {
+      title: 'Select Cosmetic .zip Package (.java + .png)',
+      filters: [{ name: 'Cosmetic ZIP Archive', extensions: ['zip'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const scanned = copyZipIntoImportsFolder(res.filePaths[0]);
+    broadcastToAll('store:importsUpdated', true);
+    return scanned;
+  });
 
   // ---------- Game Launching ----------
   ipcMain.handle('launch:start', async (e, profileId: string) => {
@@ -972,6 +1024,20 @@ if (!gotSingleInstanceLock) {
       } catch {
         // Non-fatal if OS watcher unavailable
       }
+    }
+
+    // Watch the Owner Studio cosmetic .zip drop folder so newly dropped .zip files appear live
+    let importsDebounceTimer: NodeJS.Timeout | null = null;
+    try {
+      const importsDir = getCosmeticImportsDir();
+      fs.watch(importsDir, () => {
+        if (importsDebounceTimer) clearTimeout(importsDebounceTimer);
+        importsDebounceTimer = setTimeout(() => {
+          broadcastToAll('store:importsUpdated', true);
+        }, 300);
+      });
+    } catch {
+      // Non-fatal
     }
 
     // Real-time SSE stream for instant Store, Capes & Social updates + 15s fallback poller

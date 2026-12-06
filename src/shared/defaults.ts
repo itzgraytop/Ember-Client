@@ -1,9 +1,55 @@
 import type {
   AppearanceSettings,
+  CosmeticCategoryDef,
+  CosmeticRarityDef,
   EmberClientConfig,
   LauncherSettings,
   ThemePresetId,
 } from './types';
+
+export const DEFAULT_COSMETIC_CATEGORIES: CosmeticCategoryDef[] = [
+  { id: 'cape', label: 'Capes', builtIn: true },
+  { id: 'wings', label: 'Wings', builtIn: true },
+  { id: 'aura', label: 'Auras', builtIn: true },
+  { id: 'hat', label: 'Hats', builtIn: true },
+  { id: 'cloak', label: 'Cloaks', builtIn: true },
+  { id: 'badge', label: 'Badges', builtIn: true },
+];
+
+export const DEFAULT_COSMETIC_RARITIES: CosmeticRarityDef[] = [
+  { id: 'common', label: 'Common', color: '#a1a1aa', builtIn: true },
+  { id: 'rare', label: 'Rare', color: '#38bdf8', builtIn: true },
+  { id: 'epic', label: 'Epic', color: '#c084fc', builtIn: true },
+  { id: 'legendary', label: 'Legendary', color: '#f59e0b', builtIn: true },
+  { id: 'founder', label: 'Founder', color: '#ef4444', builtIn: true },
+];
+
+export function mergeCosmeticCategories(custom?: CosmeticCategoryDef[]): CosmeticCategoryDef[] {
+  const map = new Map<string, CosmeticCategoryDef>();
+  for (const c of DEFAULT_COSMETIC_CATEGORIES) map.set(c.id, c);
+  for (const c of custom ?? []) {
+    if (c?.id && c?.label && !map.has(c.id)) {
+      map.set(c.id, { id: c.id, label: c.label, builtIn: false });
+    }
+  }
+  return Array.from(map.values());
+}
+
+export function mergeCosmeticRarities(custom?: CosmeticRarityDef[]): CosmeticRarityDef[] {
+  const map = new Map<string, CosmeticRarityDef>();
+  for (const r of DEFAULT_COSMETIC_RARITIES) map.set(r.id, r);
+  for (const r of custom ?? []) {
+    if (r?.id && r?.label && !map.has(r.id)) {
+      map.set(r.id, {
+        id: r.id,
+        label: r.label,
+        color: /^#[0-9a-fA-F]{6}$/.test(r.color || '') ? r.color : '#ef4444',
+        builtIn: false,
+      });
+    }
+  }
+  return Array.from(map.values());
+}
 
 export interface ThemePresetDefinition {
   id: ThemePresetId;

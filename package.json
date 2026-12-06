@@ -1,7 +1,7 @@
 {
   "name": "ember-client",
   "productName": "Ember Client",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Ember Client — Original Minecraft: Java Edition desktop launcher and modular in-game client",
   "main": "dist-main/main/index.js",
   "author": "Ember Client",

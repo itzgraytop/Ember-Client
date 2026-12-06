@@ -7,6 +7,7 @@ import type {
   NavSection,
   StoreCosmeticItem,
 } from '../../shared/types';
+import { DEFAULT_COSMETIC_CATEGORIES } from '../../shared/defaults';
 import { CapePreview3D } from '../components/CapePreview3D';
 
 interface LockerPageProps {
@@ -15,15 +16,6 @@ interface LockerPageProps {
   onNotify: (msg: string) => void;
 }
 
-const SLOTS: Array<{ id: CosmeticCategory; label: string }> = [
-  { id: 'cape', label: 'Cape' },
-  { id: 'wings', label: 'Wings' },
-  { id: 'aura', label: 'Aura' },
-  { id: 'hat', label: 'Hat' },
-  { id: 'cloak', label: 'Cloak' },
-  { id: 'badge', label: 'Badge' },
-];
-
 export const LockerPage: React.FC<LockerPageProps> = ({
   activeAccount,
   onNavigate,
@@ -31,6 +23,8 @@ export const LockerPage: React.FC<LockerPageProps> = ({
 }) => {
   const [state, setState] = useState<CosmeticsStoreState | null>(null);
   const [activeSlot, setActiveSlot] = useState<CosmeticCategory>('cape');
+
+  const slots = state?.categories ?? DEFAULT_COSMETIC_CATEGORIES;
 
   const loadState = async () => {
     setState(await window.ember.store.getState());
@@ -131,7 +125,7 @@ export const LockerPage: React.FC<LockerPageProps> = ({
               <Shield size={15} color="var(--accent-hover)" />
               <strong style={{ fontSize: 13.5 }}>Equipped Loadout</strong>
             </div>
-            {SLOTS.map((slot) => {
+            {slots.map((slot) => {
               const eqId = inventory?.equipped[slot.id] ?? null;
               const eqItem = ownedItems.find((i) => i.id === eqId);
               return (
@@ -148,7 +142,7 @@ export const LockerPage: React.FC<LockerPageProps> = ({
 
         <div className="card stack" style={{ gap: 14 }}>
           <div className="tabs" style={{ flexWrap: 'wrap' }}>
-            {SLOTS.map((slot) => {
+            {slots.map((slot) => {
               const count = ownedItems.filter((i) => i.category === slot.id).length;
               return (
                 <button

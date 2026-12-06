@@ -363,9 +363,51 @@ export interface CapeServiceState {
 
 // ---------- Cosmetics Store & Owner Studio ----------
 
-export type CosmeticCategory = 'cape' | 'wings' | 'aura' | 'hat' | 'cloak' | 'badge';
+export type CosmeticCategory = string;
 
-export type CosmeticRarity = 'common' | 'rare' | 'epic' | 'legendary' | 'founder';
+export type CosmeticRarity = string;
+
+export interface CosmeticCategoryDef {
+  id: string;
+  label: string;
+  builtIn?: boolean;
+}
+
+export interface CosmeticRarityDef {
+  id: string;
+  label: string;
+  color: string;
+  builtIn?: boolean;
+}
+
+export interface CosmeticJavaModelFile {
+  fileName: string;
+  className?: string;
+  textureWidth?: number;
+  textureHeight?: number;
+  partNames: string[];
+  content: string;
+}
+
+export interface ScannedZipTextureEntry {
+  entryPath: string;
+  fileName: string;
+  width?: number;
+  height?: number;
+  byteSize: number;
+  dataUrl: string;
+}
+
+export interface ScannedCosmeticZip {
+  zipFileName: string;
+  zipFilePath: string;
+  fileSize: number;
+  modifiedAt: string;
+  suggestedName: string;
+  javaModels: CosmeticJavaModelFile[];
+  textures: ScannedZipTextureEntry[];
+  warnings: string[];
+}
 
 export interface StoreCosmeticItem {
   id: string;
@@ -383,6 +425,8 @@ export interface StoreCosmeticItem {
   width?: number;
   height?: number;
   hasTransparency?: boolean;
+  sourceZipName?: string;
+  javaModels?: CosmeticJavaModelFile[];
   createdAt: string;
   updatedAt: string;
 }
@@ -425,6 +469,8 @@ export interface CosmeticsStoreState {
   items: StoreCosmeticItem[];
   inventories: PlayerCosmeticInventory[];
   auditLog: StoreAuditEntry[];
+  categories: CosmeticCategoryDef[];
+  rarities: CosmeticRarityDef[];
 }
 
 // ---------- In-Game Ember Client Config (shared with ember-mod) ----------

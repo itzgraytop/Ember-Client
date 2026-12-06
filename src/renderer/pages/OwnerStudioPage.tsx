@@ -1,25 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
+  Code2,
   Edit3,
   Eye,
   EyeOff,
+  FolderOpen,
   Gift,
+  Image as ImageIcon,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Star,
+  Tag,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   CosmeticCategory,
+  CosmeticJavaModelFile,
   CosmeticRarity,
   CosmeticsStoreState,
   MinecraftAccount,
+  ScannedCosmeticZip,
   StoreCosmeticItem,
 } from '../../shared/types';
+import { DEFAULT_COSMETIC_CATEGORIES, DEFAULT_COSMETIC_RARITIES } from '../../shared/defaults';
 import { CapePreview3D } from '../components/CapePreview3D';
 
 interface OwnerStudioPageProps {
@@ -47,8 +57,24 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
   const [checkoutUrl, setCheckoutUrl] = useState('');
   const [previewColor, setPreviewColor] = useState('#dc2626');
   const [textureDataUrl, setTextureDataUrl] = useState<string | null>(null);
+  const [sourceZipName, setSourceZipName] = useState<string | undefined>(undefined);
+  const [javaModels, setJavaModels] = useState<CosmeticJavaModelFile[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Zip Import Folder State
+  const [importFolderPath, setImportFolderPath] = useState<string>('');
+  const [scannedZips, setScannedZips] = useState<ScannedCosmeticZip[]>([]);
+  const [selectedTexByZip, setSelectedTexByZip] = useState<Record<string, number>>({});
+  const [scanningZips, setScanningZips] = useState(false);
+
+  // Custom Categories & Rarities State
+  const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [newRarityLabel, setNewRarityLabel] = useState('');
+  const [newRarityColor, setNewRarityColor] = useState('#ec4899');
+  const [metaBusy, setMetaBusy] = useState(false);
+
+  const formCardRef = useRef<HTMLFormElement | null>(null);
 
   // Player Grant Lookup State
   const [lookupQuery, setLookupQuery] = useState('');
@@ -70,13 +96,42 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     }
   };
 
+  const loadImportZips = async () => {
+    setScanningZips(true);
+    try {
+      const res = await window.ember.store.scanImportZips();
+      setImportFolderPath(res.folderPath);
+      setScannedZips(res.zips);
+    } catch {
+      // ignore if locked or unavailable
+    } finally {
+      setScanningZips(false);
+    }
+  };
+
   useEffect(() => {
     void loadState();
-    const unsub = window.ember.store.onUpdated(() => {
+    void loadImportZips();
+    const unsubStore = window.ember.store.onUpdated(() => {
       void loadState();
     });
-    return unsub;
+    const unsubImports = window.ember.store.onImportsUpdated(() => {
+      void loadImportZips();
+    });
+    return () => {
+      unsubStore();
+      unsubImports();
+    };
   }, []);
+
+  const categories = state?.categories ?? DEFAULT_COSMETIC_CATEGORIES;
+  const rarities = state?.rarities ?? DEFAULT_COSMETIC_RARITIES;
+
+  const getCategoryLabel = (catId: string): string =>
+    categories.find((c) => c.id === catId)?.label ?? catId;
+
+  const getRarityDef = (rarityId: string) =>
+    rarities.find((r) => r.id === rarityId) ?? { id: rarityId, label: rarityId, color: '#a1a1aa' };
 
   const resetForm = () => {
     setEditingId(null);
@@ -90,6 +145,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     setCheckoutUrl('');
     setPreviewColor('#dc2626');
     setTextureDataUrl(null);
+    setSourceZipName(undefined);
+    setJavaModels([]);
     setFormError(null);
   };
 
@@ -105,7 +162,71 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     setCheckoutUrl(item.checkoutUrl);
     setPreviewColor(item.previewColor);
     setTextureDataUrl(item.textureDataUrl);
+    setSourceZipName(item.sourceZipName);
+    setJavaModels(item.javaModels ?? []);
     setFormError(null);
+    formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const loadZipIntoForm = (zip: ScannedCosmeticZip) => {
+    const texIdx = selectedTexByZip[zip.zipFileName] ?? 0;
+    const chosenTex = zip.textures[texIdx] ?? zip.textures[0] ?? null;
+    const looksLikeCape =
+      chosenTex &&
+      chosenTex.width &&
+      chosenTex.height &&
+      chosenTex.width === chosenTex.height * 2 &&
+      [64, 128, 256, 512, 1024].includes(chosenTex.width) &&
+      zip.javaModels.length === 0;
+
+    setEditingId(null);
+    setName(zip.suggestedName);
+    setCategory(looksLikeCape ? 'cape' : categories.find((c) => c.id !== 'cape')?.id ?? 'wings');
+    setDescription(
+      zip.javaModels.length > 0
+        ? `Custom cosmetic imported from ${zip.zipFileName} (${zip.javaModels.map((m) => m.fileName).join(', ')}).`
+        : `Custom cosmetic imported from ${zip.zipFileName}.`
+    );
+    setTextureDataUrl(chosenTex ? chosenTex.dataUrl : null);
+    setSourceZipName(zip.zipFileName);
+    setJavaModels(zip.javaModels);
+    setFormError(null);
+    onNotify(`Loaded "${zip.zipFileName}" into the shop form — label it and click Publish to Store!`);
+    formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleAddCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCategoryLabel.trim()) return;
+    setMetaBusy(true);
+    try {
+      const created = await window.ember.store.createCategory(newCategoryLabel.trim(), actor);
+      setNewCategoryLabel('');
+      setCategory(created.id);
+      await loadState();
+      onNotify(`Created category "${created.label}".`);
+    } catch (err) {
+      onNotify(cleanErr(err));
+    } finally {
+      setMetaBusy(false);
+    }
+  };
+
+  const handleAddRarity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newRarityLabel.trim()) return;
+    setMetaBusy(true);
+    try {
+      const created = await window.ember.store.createRarity(newRarityLabel.trim(), newRarityColor, actor);
+      setNewRarityLabel('');
+      setRarity(created.id);
+      await loadState();
+      onNotify(`Created rarity "${created.label}".`);
+    } catch (err) {
+      onNotify(cleanErr(err));
+    } finally {
+      setMetaBusy(false);
+    }
   };
 
   const handleTexturePick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -152,6 +273,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
             checkoutUrl,
             previewColor,
             textureDataUrl,
+            sourceZipName,
+            javaModels,
           },
           actor
         );
@@ -169,6 +292,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
             checkoutUrl,
             previewColor,
             textureDataUrl,
+            sourceZipName,
+            javaModels,
           },
           actor
         );
@@ -241,21 +366,342 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
         </div>
       )}
 
+      {/* Cosmetic .zip Drop Folder (.java + .png Importer) */}
+      <div className="card stack" style={{ gap: 12 }}>
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: 10 }}>
+          <div className="row" style={{ gap: 8 }}>
+            <Archive size={17} color="var(--accent-hover)" />
+            <div>
+              <h2 style={{ margin: 0, fontSize: 16 }}>
+                Cosmetic .zip Import Folder (.java Models & .png Textures)
+              </h2>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                Drop <code>.zip</code> files containing <code>.java</code> models and <code>.png</code> textures into this folder — they appear below automatically so you can label and publish them.
+              </div>
+            </div>
+          </div>
+
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={async () => {
+                const dir = await window.ember.store.openImportFolder();
+                setImportFolderPath(dir);
+              }}
+            >
+              <FolderOpen size={13} /> Open Import Folder
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={async () => {
+                const picked = await window.ember.store.pickImportZip();
+                if (picked) {
+                  await loadImportZips();
+                  loadZipIntoForm(picked);
+                }
+              }}
+            >
+              <Upload size={13} /> Pick .zip File
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={scanningZips}
+              onClick={() => void loadImportZips()}
+            >
+              <RefreshCw size={13} /> {scanningZips ? 'Scanning...' : 'Rescan'}
+            </button>
+          </div>
+        </div>
+
+        {importFolderPath && (
+          <div style={{ fontSize: 11.5, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+            Folder: <code>{importFolderPath}</code>
+          </div>
+        )}
+
+        {scannedZips.length === 0 ? (
+          <div className="banner">
+            <div>
+              No <code>.zip</code> files in the import folder yet. Click <strong>Open Import Folder</strong> and drop any cosmetic <code>.zip</code> (with <code>.java</code> and/or <code>.png</code> files inside), or click <strong>Pick .zip File</strong>.
+            </div>
+          </div>
+        ) : (
+          <div className="grid-2">
+            {scannedZips.map((zip) => {
+              const selectedTexIdx = selectedTexByZip[zip.zipFileName] ?? 0;
+              const activeTex = zip.textures[selectedTexIdx] ?? zip.textures[0] ?? null;
+              const alreadyImported = (state?.items ?? []).some((i) => i.sourceZipName === zip.zipFileName);
+
+              return (
+                <div key={zip.zipFileName} className="card-elevated stack" style={{ gap: 9 }}>
+                  <div className="row-between" style={{ alignItems: 'flex-start', gap: 10 }}>
+                    <div className="row" style={{ gap: 10, minWidth: 0 }}>
+                      <div
+                        style={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: 8,
+                          background: '#0d0809',
+                          border: '1px solid var(--border-color)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          overflow: 'hidden',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {activeTex ? (
+                          <img
+                            src={activeTex.dataUrl}
+                            alt={activeTex.fileName}
+                            style={{ width: '100%', height: '100%', objectFit: 'contain', imageRendering: 'pixelated' }}
+                          />
+                        ) : (
+                          <Archive size={18} color="var(--text-muted)" />
+                        )}
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13.5, wordBreak: 'break-word' }}>
+                          {zip.zipFileName}
+                        </div>
+                        <div className="row" style={{ gap: 5, marginTop: 3, flexWrap: 'wrap' }}>
+                          <span className="badge">
+                            <Code2 size={10} /> {zip.javaModels.length} .java
+                          </span>
+                          <span className="badge">
+                            <ImageIcon size={10} /> {zip.textures.length} .png
+                          </span>
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {(zip.fileSize / 1024).toFixed(1)} KB
+                          </span>
+                          {alreadyImported && <span className="badge badge-success">In Shop</span>}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => loadZipIntoForm(zip)}
+                    >
+                      <Plus size={12} /> Load to Form
+                    </button>
+                  </div>
+
+                  {zip.javaModels.length > 0 && (
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {zip.javaModels.map((jm) => (
+                        <div key={jm.fileName}>
+                          <code>{jm.fileName}</code>
+                          {jm.className ? ` • class ${jm.className}` : ''}
+                          {jm.textureWidth && jm.textureHeight ? ` • ${jm.textureWidth}×${jm.textureHeight}` : ''}
+                          {jm.partNames.length > 0 ? ` • ${jm.partNames.length} parts` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {zip.textures.length > 1 && (
+                    <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Texture:</span>
+                      {zip.textures.map((t, idx) => (
+                        <button
+                          key={t.entryPath}
+                          type="button"
+                          className={`btn btn-sm ${idx === selectedTexIdx ? 'btn-primary' : ''}`}
+                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          onClick={() =>
+                            setSelectedTexByZip((prev) => ({ ...prev, [zip.zipFileName]: idx }))
+                          }
+                        >
+                          {t.fileName} {t.width && t.height ? `(${t.width}×${t.height})` : ''}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {zip.warnings.length > 0 && (
+                    <div style={{ fontSize: 11.5, color: '#f59e0b' }}>{zip.warnings.join(' ')}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Custom Categories & Rarities Manager */}
+      <div className="grid-2">
+        <div className="card stack" style={{ gap: 10 }}>
+          <div className="row">
+            <Tag size={15} color="var(--accent-hover)" />
+            <h2 style={{ margin: 0, fontSize: 15 }}>Shop Categories ({categories.length})</h2>
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {categories.map((c) => (
+              <span
+                key={c.id}
+                className="badge"
+                style={{ padding: '4px 9px', gap: 6, display: 'inline-flex', alignItems: 'center' }}
+              >
+                {c.label}
+                {!c.builtIn && (
+                  <button
+                    type="button"
+                    title={`Delete category "${c.label}"`}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--text-secondary)',
+                      cursor: 'pointer',
+                      padding: 0,
+                      display: 'inline-flex',
+                    }}
+                    onClick={async () => {
+                      await window.ember.store.deleteCategory(c.id);
+                      if (category === c.id) setCategory('cape');
+                      await loadState();
+                      onNotify(`Removed category "${c.label}".`);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+          <form onSubmit={handleAddCategory} className="row" style={{ gap: 6 }}>
+            <input
+              className="input"
+              placeholder="New category name (e.g. Pets, Back Bling, Swords)..."
+              value={newCategoryLabel}
+              onChange={(e) => setNewCategoryLabel(e.target.value)}
+              maxLength={32}
+            />
+            <button type="submit" className="btn btn-sm btn-primary" disabled={metaBusy || !newCategoryLabel.trim()}>
+              <Plus size={13} /> Add
+            </button>
+          </form>
+        </div>
+
+        <div className="card stack" style={{ gap: 10 }}>
+          <div className="row">
+            <Sparkles size={15} color="var(--accent-hover)" />
+            <h2 style={{ margin: 0, fontSize: 15 }}>Shop Rarities ({rarities.length})</h2>
+          </div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {rarities.map((r) => (
+              <span
+                key={r.id}
+                className="badge"
+                style={{
+                  padding: '4px 9px',
+                  gap: 6,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  borderColor: `${r.color}88`,
+                  color: r.color,
+                }}
+              >
+                {r.label}
+                {!r.builtIn && (
+                  <button
+                    type="button"
+                    title={`Delete rarity "${r.label}"`}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: r.color,
+                      cursor: 'pointer',
+                      padding: 0,
+                      display: 'inline-flex',
+                    }}
+                    onClick={async () => {
+                      await window.ember.store.deleteRarity(r.id);
+                      if (rarity === r.id) setRarity('epic');
+                      await loadState();
+                      onNotify(`Removed rarity "${r.label}".`);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+          <form onSubmit={handleAddRarity} className="row" style={{ gap: 6 }}>
+            <input
+              className="input"
+              placeholder="New rarity name (e.g. Mythic, Seasonal)..."
+              value={newRarityLabel}
+              onChange={(e) => setNewRarityLabel(e.target.value)}
+              maxLength={32}
+            />
+            <input
+              type="color"
+              value={newRarityColor}
+              onChange={(e) => setNewRarityColor(e.target.value)}
+              title="Rarity badge color"
+              style={{
+                width: 42,
+                height: 34,
+                background: 'transparent',
+                border: '1px solid var(--border-color)',
+                borderRadius: 6,
+                flexShrink: 0,
+              }}
+            />
+            <button type="submit" className="btn btn-sm btn-primary" disabled={metaBusy || !newRarityLabel.trim()}>
+              <Plus size={13} /> Add
+            </button>
+          </form>
+        </div>
+      </div>
+
       {/* Create / Edit Item Form + Live 3D Preview */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 340px', gap: 16, alignItems: 'start' }}>
-        <form onSubmit={handleSaveItem} className="card stack" style={{ gap: 12 }}>
+        <form ref={formCardRef} onSubmit={handleSaveItem} className="card stack" style={{ gap: 12 }}>
           <div className="row-between">
             <h2 style={{ margin: 0, fontSize: 16 }}>
               {editingId ? `Editing Cosmetic: ${name}` : 'Add New Cape or Cosmetic to Store'}
             </h2>
-            {editingId && (
+            {(editingId || sourceZipName || javaModels.length > 0) && (
               <button type="button" className="btn btn-sm" onClick={resetForm}>
-                Cancel Edit
+                {editingId ? 'Cancel Edit' : 'Reset Form'}
               </button>
             )}
           </div>
 
           {formError && <div className="banner banner-danger">{formError}</div>}
+
+          {(sourceZipName || javaModels.length > 0) && (
+            <div className="banner banner-success">
+              <Code2 size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+              <div style={{ flex: 1, fontSize: 12 }}>
+                <strong>Imported Package Attached:</strong>{' '}
+                {sourceZipName ? <code>{sourceZipName}</code> : 'Custom Model'}{' '}
+                {javaModels.length > 0 && (
+                  <>
+                    • {javaModels.length} Java model file{javaModels.length === 1 ? '' : 's'} (
+                    {javaModels.map((m) => m.fileName).join(', ')})
+                  </>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setSourceZipName(undefined);
+                  setJavaModels([]);
+                }}
+              >
+                Detach
+              </button>
+            </div>
+          )}
 
           <div className="grid-3">
             <div>
@@ -282,12 +728,11 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
                 value={category}
                 onChange={(e) => setCategory(e.target.value as CosmeticCategory)}
               >
-                <option value="cape">Cape (2:1 PNG + 3D)</option>
-                <option value="wings">Wings</option>
-                <option value="aura">Aura</option>
-                <option value="hat">Hat / Crown</option>
-                <option value="cloak">Cloak</option>
-                <option value="badge">Badge</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.id === 'cape' ? `${c.label} (2:1 PNG + 3D)` : c.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -301,11 +746,11 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
                 value={rarity}
                 onChange={(e) => setRarity(e.target.value as CosmeticRarity)}
               >
-                <option value="common">Common</option>
-                <option value="rare">Rare</option>
-                <option value="epic">Epic</option>
-                <option value="legendary">Legendary</option>
-                <option value="founder">Founder</option>
+                {rarities.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
@@ -470,12 +915,24 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: 14 }}>{item.name}</div>
                     <div className="row" style={{ gap: 5, marginTop: 2, flexWrap: 'wrap' }}>
-                      <span className="badge" style={{ textTransform: 'capitalize' }}>
-                        {item.category}
+                      <span className="badge">{getCategoryLabel(item.category)}</span>
+                      <span
+                        className="badge"
+                        style={{
+                          borderColor: `${getRarityDef(item.rarity).color}88`,
+                          color: getRarityDef(item.rarity).color,
+                        }}
+                      >
+                        {getRarityDef(item.rarity).label}
                       </span>
                       <span className="badge badge-accent">
                         {item.priceCents === 0 ? 'FREE' : `$${(item.priceCents / 100).toFixed(2)}`}
                       </span>
+                      {item.javaModels && item.javaModels.length > 0 && (
+                        <span className="badge">
+                          <Code2 size={10} /> {item.javaModels.length} .java
+                        </span>
+                      )}
                       <span className={`badge ${item.published ? 'badge-success' : 'badge-warning'}`}>
                         {item.published ? 'Live in Store' : 'Hidden Draft'}
                       </span>

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Code2,
   ExternalLink,
   Eye,
   Info,
@@ -12,12 +13,12 @@ import {
 } from 'lucide-react';
 import type {
   CosmeticCategory,
-  CosmeticRarity,
   CosmeticsStoreState,
   MinecraftAccount,
   NavSection,
   StoreCosmeticItem,
 } from '../../shared/types';
+import { DEFAULT_COSMETIC_CATEGORIES, DEFAULT_COSMETIC_RARITIES } from '../../shared/defaults';
 import { CapePreview3D } from '../components/CapePreview3D';
 
 interface StorePageProps {
@@ -26,24 +27,6 @@ interface StorePageProps {
   onNotify: (msg: string) => void;
   isStudioPreview?: boolean;
 }
-
-const CATEGORIES: Array<{ id: CosmeticCategory | 'all'; label: string }> = [
-  { id: 'all', label: 'All Items' },
-  { id: 'cape', label: 'Capes' },
-  { id: 'wings', label: 'Wings' },
-  { id: 'aura', label: 'Auras' },
-  { id: 'hat', label: 'Hats' },
-  { id: 'cloak', label: 'Cloaks' },
-  { id: 'badge', label: 'Badges' },
-];
-
-const RARITY_COLOR: Record<CosmeticRarity, string> = {
-  common: '#a1a1aa',
-  rare: '#38bdf8',
-  epic: '#c084fc',
-  legendary: '#f59e0b',
-  founder: '#ef4444',
-};
 
 function formatPrice(cents: number): string {
   return cents <= 0 ? 'FREE' : `$${(cents / 100).toFixed(2)}`;
@@ -77,6 +60,20 @@ export const StorePage: React.FC<StorePageProps> = ({
     });
     return unsub;
   }, []);
+
+  const categoriesList = useMemo(
+    () => [
+      { id: 'all', label: 'All Items' },
+      ...(state?.categories ?? DEFAULT_COSMETIC_CATEGORIES),
+    ],
+    [state?.categories]
+  );
+
+  const raritiesList = state?.rarities ?? DEFAULT_COSMETIC_RARITIES;
+  const getCategoryLabel = (catId: string) =>
+    (state?.categories ?? DEFAULT_COSMETIC_CATEGORIES).find((c) => c.id === catId)?.label ?? catId;
+  const getRarityInfo = (rarityId: string) =>
+    raritiesList.find((r) => r.id === rarityId) ?? { id: rarityId, label: rarityId, color: '#a1a1aa' };
 
   const publishedItems = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -184,7 +181,7 @@ export const StorePage: React.FC<StorePageProps> = ({
       {/* Category & Search Bar */}
       <div className="card row-between" style={{ flexWrap: 'wrap', gap: 10 }}>
         <div className="tabs" style={{ flexWrap: 'wrap' }}>
-          {CATEGORIES.map((c) => (
+          {categoriesList.map((c) => (
             <button
               key={c.id}
               type="button"
@@ -212,7 +209,8 @@ export const StorePage: React.FC<StorePageProps> = ({
         <div className="grid-2">
           {publishedItems.map((item) => {
             const owned = ownedSet.has(item.id);
-            const rarityColor = RARITY_COLOR[item.rarity];
+            const rarityInfo = getRarityInfo(item.rarity);
+            const rarityColor = rarityInfo.color;
             const isPreviewing = previewItem?.id === item.id;
 
             return (
@@ -258,19 +256,21 @@ export const StorePage: React.FC<StorePageProps> = ({
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: 14.5 }}>{item.name}</div>
                       <div className="row" style={{ gap: 5, marginTop: 3, flexWrap: 'wrap' }}>
-                        <span className="badge" style={{ textTransform: 'capitalize' }}>
-                          {item.category}
-                        </span>
+                        <span className="badge">{getCategoryLabel(item.category)}</span>
                         <span
                           className="badge"
                           style={{
                             borderColor: `${rarityColor}88`,
                             color: rarityColor,
-                            textTransform: 'capitalize',
                           }}
                         >
-                          {item.rarity}
+                          {rarityInfo.label}
                         </span>
+                        {item.javaModels && item.javaModels.length > 0 && (
+                          <span className="badge">
+                            <Code2 size={10} /> 3D Model
+                          </span>
+                        )}
                         {item.featured && <span className="badge badge-accent">Featured</span>}
                       </div>
                     </div>
