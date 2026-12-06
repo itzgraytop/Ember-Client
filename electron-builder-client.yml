@@ -15,12 +15,27 @@ extraResources:
     to: assets/branding
 win:
   target:
+    - target: nsis
+      arch:
+        - x64
     - target: portable
       arch:
         - x64
   icon: assets/branding/icon.ico
-  artifactName: "Ember Client.exe"
   signAndEditExecutable: false
+nsis:
+  artifactName: "Ember-Client-Setup.exe"
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: "Ember Client"
+  installerIcon: assets/branding/icon.ico
+  uninstallerIcon: assets/branding/icon.ico
+  installerHeaderIcon: assets/branding/icon.ico
+  runAfterFinish: true
 portable:
+  artifactName: "Ember Client.exe"
   requestExecutionLevel: user
   unpackDirName: EmberClientApp

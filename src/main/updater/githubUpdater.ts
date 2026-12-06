@@ -74,9 +74,21 @@ export async function checkForAppUpdates(): Promise<AppUpdateInfo> {
 
     let matchedAsset: { name: string; browser_download_url: string; size: number } | undefined;
     if (process.platform === 'win32') {
-      matchedAsset =
-        assets.find((a) => a.name.toLowerCase().endsWith('.exe') && !a.name.toLowerCase().includes('studio')) ??
-        assets.find((a) => a.name.toLowerCase().endsWith('.exe'));
+      const isPortable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+      const isInstalledExe = app.isPackaged && !isPortable;
+      if (isInstalledExe) {
+        matchedAsset =
+          assets.find((a) => a.name.toLowerCase().includes('setup') && a.name.toLowerCase().endsWith('.exe')) ??
+          assets.find((a) => a.name.toLowerCase().endsWith('.exe'));
+      } else {
+        matchedAsset =
+          assets.find(
+            (a) =>
+              a.name.toLowerCase().endsWith('.exe') &&
+              !a.name.toLowerCase().includes('setup') &&
+              !a.name.toLowerCase().includes('studio')
+          ) ?? assets.find((a) => a.name.toLowerCase().endsWith('.exe'));
+      }
     } else if (process.platform === 'linux') {
       matchedAsset = assets.find((a) => a.name.toLowerCase().endsWith('.appimage'));
     }
@@ -150,6 +162,24 @@ export async function downloadAndInstallAppUpdate(
       mode: 'restarting',
       filePath: portableExe,
       message: 'Update downloaded! Restarting into the new version of Ember Client...',
+    };
+  }
+
+  // Case 1b: Windows Setup Installer (.exe) upgrade
+  if (
+    process.platform === 'win32' &&
+    app.isPackaged &&
+    !portableExe &&
+    assetName.toLowerCase().includes('setup')
+  ) {
+    const installerPath = path.join(os.tmpdir(), assetName);
+    await downloadFileVerified({ url: downloadUrl, destination: installerPath });
+    spawn(installerPath, [], { detached: true, stdio: 'ignore' }).unref();
+    setTimeout(() => app.quit(), 400);
+    return {
+      mode: 'restarting',
+      filePath: installerPath,
+      message: 'Setup installer downloaded! Launching Ember Client Setup to complete the update...',
     };
   }
 
