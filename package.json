@@ -1,7 +1,7 @@
 {
   "name": "ember-client",
   "productName": "Ember Client",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "Ember Client — Original Minecraft: Java Edition desktop launcher and modular in-game client",
   "main": "dist-main/main/index.js",
   "author": "Ember Client",
@@ -36,7 +36,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
     "electron": "^33.2.1",
-    "electron-builder": "^25.1.8",
+    "electron-builder": "^26.18.0",
     "rcedit": "^5.0.2",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
