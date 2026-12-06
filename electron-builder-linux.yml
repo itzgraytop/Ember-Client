@@ -1,5 +1,6 @@
 appId: com.emberclient.launcher
 productName: Ember Client
+executableName: ember-client
 copyright: Copyright © 2026 Ember Client
 directories:
   output: release/linux
@@ -17,6 +18,10 @@ linux:
     - target: AppImage
       arch:
         - x64
-  icon: assets/branding/icon-512.png
+  icon: assets/branding/icon.png
   category: Game
   artifactName: "Ember-Client.AppImage"
+  desktop:
+    Name: Ember Client
+    Comment: Original Minecraft Launcher and Client
+    StartupWMClass: Ember Client
