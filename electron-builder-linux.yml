@@ -22,6 +22,7 @@ linux:
   category: Game
   artifactName: "Ember-Client.AppImage"
   desktop:
-    Name: Ember Client
-    Comment: Original Minecraft Launcher and Client
-    StartupWMClass: Ember Client
+    entry:
+      Name: Ember Client
+      Comment: Original Minecraft Launcher and Client
+      StartupWMClass: Ember Client
