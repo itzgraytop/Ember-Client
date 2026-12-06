@@ -389,6 +389,27 @@ export interface CosmeticJavaModelFile {
   content: string;
 }
 
+export type CosmeticRigAnchor =
+  | 'body'
+  | 'head'
+  | 'back'
+  | 'right_arm'
+  | 'left_arm'
+  | 'right_leg'
+  | 'left_leg'
+  | 'feet';
+
+export interface CosmeticModelTransform {
+  anchor: CosmeticRigAnchor;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
+  rotX: number; // degrees
+  rotY: number; // degrees
+  rotZ: number; // degrees
+  scale: number;
+}
+
 export interface ScannedZipTextureEntry {
   entryPath: string;
   fileName: string;
@@ -428,6 +449,7 @@ export interface StoreCosmeticItem {
   hasTransparency?: boolean;
   sourceZipName?: string;
   javaModels?: CosmeticJavaModelFile[];
+  modelTransform?: CosmeticModelTransform;
   createdAt: string;
   updatedAt: string;
 }

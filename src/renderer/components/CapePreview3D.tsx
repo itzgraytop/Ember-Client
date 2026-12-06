@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Footprints, RotateCcw, User } from 'lucide-react';
-import type { CosmeticCategory, CosmeticJavaModelFile } from '../../shared/types';
+import type {
+  CosmeticCategory,
+  CosmeticJavaModelFile,
+  CosmeticModelTransform,
+} from '../../shared/types';
 import {
   parseJavaModelGeometry,
   type ParsedJavaBone,
@@ -17,6 +21,8 @@ interface CapePreview3DProps {
   cosmeticColor?: string | null;
   javaModels?: CosmeticJavaModelFile[] | null;
   modelTextureDataUrl?: string | null;
+  modelTransform?: CosmeticModelTransform | null;
+  showRigGizmo?: boolean;
 }
 
 interface Vec3 {
@@ -243,6 +249,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
   cosmeticColor,
   javaModels,
   modelTextureDataUrl,
+  modelTransform,
+  showRigGizmo = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -699,21 +707,114 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         }
       }
 
-      // 2) Push REAL .java 3D model cuboids (evaluated through full bone hierarchy!)
+      // 2) Push REAL .java 3D model cuboids (evaluated through full bone hierarchy + live rig!)
+      let rigGizmoWorld: Vec3 | null = null;
       if (parsedJavaModel && parsedJavaModel.totalCubes > 0) {
         const boneByVar = new Map<string, ParsedJavaBone>();
         for (const b of parsedJavaModel.bones) boneByVar.set(b.varName, b);
 
+        const rigAnchor = modelTransform?.anchor ?? 'body';
+        const rigOffsetX = modelTransform?.offsetX ?? 0;
+        const rigOffsetY = modelTransform?.offsetY ?? 0;
+        const rigOffsetZ = modelTransform?.offsetZ ?? 0;
+        const deg2rad = Math.PI / 180;
+        const rigRx = (modelTransform?.rotX ?? 0) * deg2rad;
+        const rigRy = (modelTransform?.rotY ?? 0) * deg2rad;
+        const rigRz = (modelTransform?.rotZ ?? 0) * deg2rad;
+        const rigScale = Math.max(0.15, Math.min(3.5, modelTransform?.scale ?? 1));
+
+        // Player limb pivot & walk swing inheritance for the selected rig anchor
+        let anchorPivot: [number, number, number] = [0, -10, 0];
+        let limbRotX = 0;
+        if (rigAnchor === 'back') {
+          anchorPivot = [0, -10, 2.25];
+        } else if (rigAnchor === 'right_arm') {
+          anchorPivot = [-armPivotX, -8, 0];
+          limbRotX = -limbSwing;
+        } else if (rigAnchor === 'left_arm') {
+          anchorPivot = [armPivotX, -8, 0];
+          limbRotX = limbSwing;
+        } else if (rigAnchor === 'right_leg') {
+          anchorPivot = [-2, 2, 0];
+          limbRotX = limbSwing;
+        } else if (rigAnchor === 'left_leg') {
+          anchorPivot = [2, 2, 0];
+          limbRotX = -limbSwing;
+        } else if (rigAnchor === 'feet') {
+          anchorPivot = [0, 14, 0];
+        }
+
+        const modelCx = javaModelBounds?.cx ?? 0;
+        const modelCyPlayer = (javaModelBounds?.cy ?? 10) - 10;
+        const modelCz = javaModelBounds?.cz ?? 0;
+
         // In standalone "Model Only" mode, auto-center and fit the model cleanly in the viewport.
-        // In "On Player" mode, shift by y - 10 so standard Minecraft EntityModel y=24 aligns with player feet y=+14.
         const fitScale =
           !showPlayer && javaModelBounds
             ? Math.min(2.2, Math.max(0.45, 24 / javaModelBounds.maxSpan))
             : 1;
-        const centerOffsetX = !showPlayer && javaModelBounds ? -javaModelBounds.cx : 0;
-        const centerOffsetY = !showPlayer && javaModelBounds ? -javaModelBounds.cy : -10;
-        const centerOffsetZ = !showPlayer && javaModelBounds ? -javaModelBounds.cz : 0;
         const idleBob = walking && !showPlayer ? Math.sin(t) * 0.6 : 0;
+
+        const transformRiggedPoint = (p: Vec3): Vec3 => {
+          if (!showPlayer) {
+            const centered: Vec3 = {
+              x: (p.x - modelCx) * fitScale,
+              y: (p.y - 10 - modelCyPlayer) * fitScale,
+              z: (p.z - modelCz) * fitScale,
+            };
+            const rot = rotateLocal(centered, rigRx, rigRy, rigRz);
+            return { x: rot.x, y: rot.y + idleBob, z: rot.z };
+          }
+
+          const centered: Vec3 = {
+            x: (p.x - modelCx) * rigScale,
+            y: (p.y - 10 - modelCyPlayer) * rigScale,
+            z: (p.z - modelCz) * rigScale,
+          };
+          const rot = rotateLocal(centered, rigRx, rigRy, rigRz);
+          let placed: Vec3 = {
+            x: rot.x + modelCx + rigOffsetX,
+            y: rot.y + modelCyPlayer - rigOffsetY,
+            z: rot.z + modelCz + rigOffsetZ,
+          };
+
+          if (limbRotX !== 0) {
+            const rel: Vec3 = {
+              x: placed.x - anchorPivot[0],
+              y: placed.y - anchorPivot[1],
+              z: placed.z - anchorPivot[2],
+            };
+            const swung = rotateLocal(rel, limbRotX, 0, 0);
+            placed = {
+              x: swung.x + anchorPivot[0],
+              y: swung.y + anchorPivot[1],
+              z: swung.z + anchorPivot[2],
+            };
+          }
+          return placed;
+        };
+
+        if (showRigGizmo && showPlayer) {
+          let gizmoPt: Vec3 = {
+            x: modelCx + rigOffsetX,
+            y: modelCyPlayer - rigOffsetY,
+            z: modelCz + rigOffsetZ,
+          };
+          if (limbRotX !== 0) {
+            const rel: Vec3 = {
+              x: gizmoPt.x - anchorPivot[0],
+              y: gizmoPt.y - anchorPivot[1],
+              z: gizmoPt.z - anchorPivot[2],
+            };
+            const swung = rotateLocal(rel, limbRotX, 0, 0);
+            gizmoPt = {
+              x: swung.x + anchorPivot[0],
+              y: swung.y + anchorPivot[1],
+              z: swung.z + anchorPivot[2],
+            };
+          }
+          rigGizmoWorld = rotateCamera(gizmoPt, pitch, yaw);
+        }
 
         for (const bone of parsedJavaModel.bones) {
           for (const cube of bone.cubes) {
@@ -740,12 +841,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
 
             const worldVerts = localVerts.map((lv) => {
               const p = transformPointThroughBoneChain(lv, bone, boneByVar);
-              const aligned: Vec3 = {
-                x: (p.x + centerOffsetX) * fitScale,
-                y: (p.y + centerOffsetY) * fitScale + idleBob,
-                z: (p.z + centerOffsetZ) * fitScale,
-              };
-              return rotateCamera(aligned, pitch, yaw);
+              return rotateCamera(transformRiggedPoint(p), pitch, yaw);
             });
 
             const projected = worldVerts.map((v) => project(v, w, h, zoomDist));
@@ -875,6 +971,25 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         ctx.globalAlpha = 1;
       }
 
+      // Subtle Rig Pivot Gizmo in Owner Studio so you can see where the model is anchored
+      if (rigGizmoWorld) {
+        const gp = project(rigGizmoWorld, w, h, zoomDist);
+        ctx.save();
+        ctx.strokeStyle = '#f59e0b';
+        ctx.fillStyle = '#f59e0b';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(gp.x, gp.y, 4, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(gp.x - 8, gp.y);
+        ctx.lineTo(gp.x + 8, gp.y);
+        ctx.moveTo(gp.x, gp.y - 8);
+        ctx.lineTo(gp.x, gp.y + 8);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       rafId = requestAnimationFrame(render);
     };
 
@@ -896,6 +1011,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     parsedJavaModel,
     hasJava3dModel,
     javaModelBounds,
+    modelTransform,
+    showRigGizmo,
   ]);
 
   return (

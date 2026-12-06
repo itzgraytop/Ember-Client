@@ -1,11 +1,23 @@
 import type {
   AppearanceSettings,
   CosmeticCategoryDef,
+  CosmeticModelTransform,
   CosmeticRarityDef,
   EmberClientConfig,
   LauncherSettings,
   ThemePresetId,
 } from './types';
+
+export const DEFAULT_COSMETIC_MODEL_TRANSFORM: CosmeticModelTransform = {
+  anchor: 'body',
+  offsetX: 0,
+  offsetY: 0,
+  offsetZ: 0,
+  rotX: 0,
+  rotY: 0,
+  rotZ: 0,
+  scale: 1,
+};
 
 export const DEFAULT_COSMETIC_CATEGORIES: CosmeticCategoryDef[] = [
   { id: 'cape', label: 'Capes', builtIn: true },

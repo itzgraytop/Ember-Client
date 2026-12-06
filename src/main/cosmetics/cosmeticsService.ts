@@ -6,6 +6,7 @@ import type {
   CosmeticCategory,
   CosmeticCategoryDef,
   CosmeticJavaModelFile,
+  CosmeticModelTransform,
   CosmeticRarity,
   CosmeticRarityDef,
   CosmeticsStoreState,
@@ -55,6 +56,7 @@ export interface CreateStoreItemInput {
   previewColor?: string;
   sourceZipName?: string;
   javaModels?: CosmeticJavaModelFile[];
+  modelTransform?: CosmeticModelTransform;
 }
 
 export interface UpdateStoreItemInput {
@@ -72,6 +74,7 @@ export interface UpdateStoreItemInput {
   previewColor?: string;
   sourceZipName?: string;
   javaModels?: CosmeticJavaModelFile[];
+  modelTransform?: CosmeticModelTransform;
 }
 
 function getCosmeticsDir(): string {
@@ -657,6 +660,7 @@ export async function createStoreItem(
     hasTransparency: tex.hasTransparency,
     sourceZipName: input.sourceZipName,
     javaModels: input.javaModels && input.javaModels.length > 0 ? input.javaModels : undefined,
+    modelTransform: input.modelTransform,
     createdAt: now,
     updatedAt: now,
   };
@@ -749,6 +753,8 @@ export async function updateStoreItem(
         : current.catalogPhotoDataUrl,
     sourceZipName: input.sourceZipName !== undefined ? input.sourceZipName : current.sourceZipName,
     javaModels: input.javaModels !== undefined ? input.javaModels : current.javaModels,
+    modelTransform:
+      input.modelTransform !== undefined ? input.modelTransform : current.modelTransform,
     ...texInfo,
     updatedAt: new Date().toISOString(),
   };

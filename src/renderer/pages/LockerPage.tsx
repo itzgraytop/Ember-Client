@@ -124,6 +124,7 @@ export const LockerPage: React.FC<LockerPageProps> = ({
             cosmeticColor={equippedInActiveSlot?.previewColor ?? equippedCape?.previewColor ?? null}
             javaModels={optedIn ? equippedInActiveSlot?.javaModels ?? null : null}
             modelTextureDataUrl={optedIn ? equippedInActiveSlot?.textureDataUrl ?? null : null}
+            modelTransform={optedIn ? equippedInActiveSlot?.modelTransform ?? null : null}
           />
 
           <div className="card stack" style={{ gap: 8 }}>

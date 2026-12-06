@@ -359,6 +359,7 @@ export const StorePage: React.FC<StorePageProps> = ({
             cosmeticColor={previewItem?.previewColor ?? null}
             javaModels={previewItem?.javaModels ?? null}
             modelTextureDataUrl={previewItem?.textureDataUrl ?? null}
+            modelTransform={previewItem?.modelTransform ?? null}
           />
 
           {previewItem && (

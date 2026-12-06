@@ -8,6 +8,7 @@ import {
   EyeOff,
   Gift,
   Image as ImageIcon,
+  Move3d,
   Plus,
   RotateCcw,
   Search,
@@ -21,12 +22,18 @@ import {
 import type {
   CosmeticCategory,
   CosmeticJavaModelFile,
+  CosmeticModelTransform,
   CosmeticRarity,
+  CosmeticRigAnchor,
   CosmeticsStoreState,
   MinecraftAccount,
   StoreCosmeticItem,
 } from '../../shared/types';
-import { DEFAULT_COSMETIC_CATEGORIES, DEFAULT_COSMETIC_RARITIES } from '../../shared/defaults';
+import {
+  DEFAULT_COSMETIC_CATEGORIES,
+  DEFAULT_COSMETIC_MODEL_TRANSFORM,
+  DEFAULT_COSMETIC_RARITIES,
+} from '../../shared/defaults';
 import { CapePreview3D } from '../components/CapePreview3D';
 import { parseJavaModelGeometry } from '../utils/javaModelParser';
 
@@ -69,6 +76,10 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
   const [textureDims, setTextureDims] = useState<{ w: number; h: number } | null>(null);
   const [catalogPhotoDataUrl, setCatalogPhotoDataUrl] = useState<string | null>(null);
   const [javaModel, setJavaModel] = useState<CosmeticJavaModelFile | null>(null);
+  const [modelTransform, setModelTransform] = useState<CosmeticModelTransform>({
+    ...DEFAULT_COSMETIC_MODEL_TRANSFORM,
+  });
+  const [showRigGizmo, setShowRigGizmo] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -149,6 +160,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     setTextureDims(null);
     setCatalogPhotoDataUrl(null);
     setJavaModel(null);
+    setModelTransform({ ...DEFAULT_COSMETIC_MODEL_TRANSFORM });
     setFormError(null);
   };
 
@@ -168,6 +180,11 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     setTextureDims(item.width && item.height ? { w: item.width, h: item.height } : null);
     setCatalogPhotoDataUrl(item.catalogPhotoDataUrl ?? null);
     setJavaModel(item.javaModels?.[0] ?? null);
+    setModelTransform(
+      item.modelTransform
+        ? { ...DEFAULT_COSMETIC_MODEL_TRANSFORM, ...item.modelTransform }
+        : { ...DEFAULT_COSMETIC_MODEL_TRANSFORM }
+    );
     setFormError(null);
     formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -371,6 +388,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
             textureDataUrl,
             catalogPhotoDataUrl,
             javaModels: javaModelsPayload,
+            modelTransform: javaModel ? modelTransform : undefined,
           },
           actor
         );
@@ -390,6 +408,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
             textureDataUrl,
             catalogPhotoDataUrl,
             javaModels: javaModelsPayload,
+            modelTransform: javaModel ? modelTransform : undefined,
           },
           actor
         );
@@ -712,6 +731,235 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
             </div>
           </div>
 
+          {/* Step 4: Live 3D Model Rig & Rotation Editor */}
+          {javaModel && (
+            <div className="card-elevated stack" style={{ gap: 10, borderColor: 'var(--accent)' }}>
+              <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <div className="row" style={{ gap: 7 }}>
+                  <Move3d size={15} color="var(--accent-hover)" />
+                  <strong style={{ fontSize: 13 }}>
+                    4. 3D Player Rig & Rotation Editor
+                  </strong>
+                </div>
+                <div className="row" style={{ gap: 8 }}>
+                  <label className="row" style={{ gap: 5, fontSize: 11.5, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={showRigGizmo}
+                      onChange={(e) => setShowRigGizmo(e.target.checked)}
+                      style={{ accentColor: 'var(--accent)' }}
+                    />
+                    Pivot Gizmo
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setModelTransform({ ...DEFAULT_COSMETIC_MODEL_TRANSFORM })}
+                  >
+                    <RotateCcw size={11} /> Reset Rig
+                  </button>
+                </div>
+              </div>
+
+              {/* Anchor Bone + Quick Presets */}
+              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ minWidth: 165 }}>
+                  <label className="field-label" style={{ fontSize: 11 }}>
+                    Attach To Player Part
+                  </label>
+                  <select
+                    className="select"
+                    style={{ padding: '5px 8px', fontSize: 12 }}
+                    value={modelTransform.anchor}
+                    onChange={(e) =>
+                      setModelTransform((prev) => ({
+                        ...prev,
+                        anchor: e.target.value as CosmeticRigAnchor,
+                      }))
+                    }
+                  >
+                    <option value="body">Body / Torso</option>
+                    <option value="head">Head / Hat</option>
+                    <option value="back">Back / Wings / Cape</option>
+                    <option value="right_arm">Right Arm (Swings)</option>
+                    <option value="left_arm">Left Arm (Swings)</option>
+                    <option value="right_leg">Right Leg (Swings)</option>
+                    <option value="left_leg">Left Leg (Swings)</option>
+                    <option value="feet">Feet / Ground</option>
+                  </select>
+                </div>
+
+                <div style={{ flex: 1 }}>
+                  <div className="field-label" style={{ fontSize: 11 }}>
+                    Quick Rig Presets
+                  </div>
+                  <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+                    {[
+                      { label: 'Blockbench Default', preset: { anchor: 'body' as CosmeticRigAnchor, offsetX: 0, offsetY: 0, offsetZ: 0, rotX: 0, rotY: 0, rotZ: 0, scale: 1 } },
+                      { label: 'Head / Hat', preset: { anchor: 'head' as CosmeticRigAnchor, offsetX: 0, offsetY: 0, offsetZ: 0, rotX: 0, rotY: 0, rotZ: 0, scale: 1 } },
+                      { label: 'Back / Wings', preset: { anchor: 'back' as CosmeticRigAnchor, offsetX: 0, offsetY: 0, offsetZ: 2, rotX: 0, rotY: 0, rotZ: 0, scale: 1 } },
+                      { label: 'Flip 180°', preset: { ...modelTransform, rotY: ((modelTransform.rotY + 180 + 180) % 360) - 180 } },
+                      { label: 'Turn +90°', preset: { ...modelTransform, rotY: ((modelTransform.rotY + 90 + 180) % 360) - 180 } },
+                    ].map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '4px 8px', fontSize: 11 }}
+                        onClick={() => setModelTransform(p.preset)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Position X / Y / Z */}
+              <div className="grid-3">
+                {(
+                  [
+                    { key: 'offsetX', label: 'Position X (Left / Right)' },
+                    { key: 'offsetY', label: 'Position Y (Up / Down)' },
+                    { key: 'offsetZ', label: 'Position Z (Front / Back)' },
+                  ] as const
+                ).map(({ key, label }) => (
+                  <div key={key} className="stack" style={{ gap: 4 }}>
+                    <div className="row-between" style={{ fontSize: 11 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
+                      <input
+                        type="number"
+                        step={0.25}
+                        min={-32}
+                        max={32}
+                        value={modelTransform[key]}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          setModelTransform((prev) => ({
+                            ...prev,
+                            [key]: Number.isFinite(v) ? v : 0,
+                          }));
+                        }}
+                        style={{
+                          width: 56,
+                          padding: '2px 5px',
+                          fontSize: 11,
+                          background: 'var(--bg-surface)',
+                          color: 'var(--text-primary)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: 4,
+                        }}
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={-24}
+                      max={24}
+                      step={0.25}
+                      value={Math.max(-24, Math.min(24, modelTransform[key]))}
+                      onChange={(e) =>
+                        setModelTransform((prev) => ({ ...prev, [key]: parseFloat(e.target.value) }))
+                      }
+                      style={{ width: '100%', accentColor: 'var(--accent)' }}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Rotation X / Y / Z */}
+              <div className="grid-3">
+                {(
+                  [
+                    { key: 'rotX', label: 'Rotate X (Pitch °)' },
+                    { key: 'rotY', label: 'Rotate Y (Yaw °)' },
+                    { key: 'rotZ', label: 'Rotate Z (Roll °)' },
+                  ] as const
+                ).map(({ key, label }) => (
+                  <div key={key} className="stack" style={{ gap: 4 }}>
+                    <div className="row-between" style={{ fontSize: 11 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>{label}</span>
+                      <input
+                        type="number"
+                        step={1}
+                        min={-180}
+                        max={180}
+                        value={modelTransform[key]}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          setModelTransform((prev) => ({
+                            ...prev,
+                            [key]: Number.isFinite(v) ? v : 0,
+                          }));
+                        }}
+                        style={{
+                          width: 56,
+                          padding: '2px 5px',
+                          fontSize: 11,
+                          background: 'var(--bg-surface)',
+                          color: 'var(--text-primary)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: 4,
+                        }}
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={Math.max(-180, Math.min(180, modelTransform[key]))}
+                      onChange={(e) =>
+                        setModelTransform((prev) => ({ ...prev, [key]: parseFloat(e.target.value) }))
+                      }
+                      style={{ width: '100%', accentColor: 'var(--accent)' }}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              {/* Scale */}
+              <div className="row" style={{ gap: 10 }}>
+                <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', minWidth: 85 }}>
+                  Scale ({modelTransform.scale.toFixed(2)}×)
+                </span>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={2.5}
+                  step={0.05}
+                  value={Math.max(0.25, Math.min(2.5, modelTransform.scale))}
+                  onChange={(e) =>
+                    setModelTransform((prev) => ({ ...prev, scale: parseFloat(e.target.value) }))
+                  }
+                  style={{ flex: 1, accentColor: 'var(--accent)' }}
+                />
+                <input
+                  type="number"
+                  step={0.05}
+                  min={0.25}
+                  max={3}
+                  value={modelTransform.scale}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    setModelTransform((prev) => ({
+                      ...prev,
+                      scale: Number.isFinite(v) ? Math.max(0.15, Math.min(3.5, v)) : 1,
+                    }));
+                  }}
+                  style={{
+                    width: 60,
+                    padding: '2px 5px',
+                    fontSize: 11,
+                    background: 'var(--bg-surface)',
+                    color: 'var(--text-primary)',
+                    border: '1px solid var(--border-color)',
+                    borderRadius: 4,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Item Labels, Category, Rarity & Pricing */}
           <div className="grid-3">
             <div>
@@ -868,6 +1116,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
             cosmeticColor={previewColor}
             javaModels={activeJavaModels}
             modelTextureDataUrl={textureDataUrl}
+            modelTransform={javaModel ? modelTransform : null}
+            showRigGizmo={Boolean(javaModel && showRigGizmo)}
           />
 
           {/* Live Store Catalog Card Preview */}

@@ -331,6 +331,7 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
       'Dim fso, sh, wmi, staged, target, exeName, i, procs, p',
       'Set fso = CreateObject("Scripting.FileSystemObject")',
       'Set sh = CreateObject("WScript.Shell")',
+      'sh.CurrentDirectory = fso.GetSpecialFolder(2)',
       'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
       `staged = "${escapeVbsString(staged.filePath)}"`,
       `target = "${escapeVbsString(portableExe)}"`,
@@ -363,6 +364,7 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
     fs.writeFileSync(helperVbs, vbsContent, 'utf-8');
 
     spawn('wscript.exe', ['//B', '//Nologo', helperVbs], {
+      cwd: os.tmpdir(),
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
@@ -375,19 +377,32 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
   if (staged.installKind === 'windows-installed') {
     const exePath = process.execPath;
     const exeName = path.basename(exePath);
-    const installDir = path.dirname(exePath);
+    const isPerMachine = exePath.toLowerCase().includes('\\program files');
+    const modeFlag = isPerMachine ? '/allusers' : '/currentuser';
+    const logPath = path.join(getAppPaths().logsDir, 'ember-updater-helper.log');
     const helperVbs = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.vbs`);
     const vbsContent = [
       'Option Explicit',
       'On Error Resume Next',
-      'Dim fso, sh, wmi, installer, exePath, exeName, installDir, i, procs, p, rc, cmd',
+      'Dim fso, sh, wmi, installer, exePath, exeName, logPath, i, procs, p, rc, cmd',
       'Set fso = CreateObject("Scripting.FileSystemObject")',
       'Set sh = CreateObject("WScript.Shell")',
+      'sh.CurrentDirectory = fso.GetSpecialFolder(2)',
       'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
       `installer = "${escapeVbsString(staged.filePath)}"`,
       `exePath = "${escapeVbsString(exePath)}"`,
       `exeName = "${escapeVbsString(exeName)}"`,
-      `installDir = "${escapeVbsString(installDir)}"`,
+      `logPath = "${escapeVbsString(logPath)}"`,
+      'Sub WriteLog(msg)',
+      '  Dim ts',
+      '  Set ts = fso.OpenTextFile(logPath, 8, True)',
+      '  If Err.Number = 0 Then',
+      '    ts.WriteLine "[" & Now & "] " & msg',
+      '    ts.Close',
+      '  End If',
+      '  Err.Clear',
+      'End Sub',
+      `WriteLog "Starting silent update to v${escapeVbsString(staged.version)} (cwd=" & sh.CurrentDirectory & ")"`,
       'For i = 1 To 30',
       '  Err.Clear',
       '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = \'" & Replace(exeName, "\'", "\'\'") & "\'")',
@@ -402,8 +417,10 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
       'WScript.Sleep 1500',
       'sh.Environment("Process").Remove "ELECTRON_RUN_AS_NODE"',
       'If fso.FileExists(installer) Then',
-      '  cmd = Chr(34) & installer & Chr(34) & " /S /D=" & installDir',
+      `  cmd = Chr(34) & installer & Chr(34) & " ${modeFlag} /S --updated --force-run"`,
+      '  WriteLog "Running: " & cmd',
       '  rc = sh.Run(cmd, 0, True)',
+      '  WriteLog "Installer exit code: " & rc',
       '  If rc <> 0 Then',
       '    WScript.Sleep 2500',
       '    Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = \'" & Replace(exeName, "\'", "\'\'") & "\'")',
@@ -412,13 +429,17 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
       '    Next',
       '    WScript.Sleep 1500',
       '    rc = sh.Run(cmd, 0, True)',
+      '    WriteLog "Retry installer exit code: " & rc',
       '  End If',
       '  If rc = 0 Then fso.DeleteFile installer, True',
+      'Else',
+      '  WriteLog "Installer file missing: " & installer',
       'End If',
-      'WScript.Sleep 1500',
+      'WScript.Sleep 2000',
       'Err.Clear',
       'Set procs = wmi.ExecQuery("SELECT Name FROM Win32_Process WHERE Name = \'" & Replace(exeName, "\'", "\'\'") & "\'")',
       'If Err.Number <> 0 Or procs.Count = 0 Then',
+      '  WriteLog "Relaunching Ember Client: " & exePath',
       '  If fso.FileExists(exePath) Then sh.Run Chr(34) & exePath & Chr(34), 1, False',
       'End If',
       'fso.DeleteFile WScript.ScriptFullName, True',
@@ -426,6 +447,7 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
     fs.writeFileSync(helperVbs, vbsContent, 'utf-8');
 
     spawn('wscript.exe', ['//B', '//Nologo', helperVbs], {
+      cwd: os.tmpdir(),
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
@@ -834,9 +856,13 @@ export async function downloadAndInstallAppUpdate(
     });
 
     // If silent auto-update previously failed on Windows Setup, launch the installer UI
-    // interactively so Windows shows clear progress/prompts instead of failing silently.
+    // interactively (with cwd=%TEMP% so no install folder lock is held).
     if (previouslyFailedAuto && installKind === 'windows-installed') {
-      await shell.openPath(destPath);
+      spawn(destPath, [], {
+        cwd: os.tmpdir(),
+        detached: true,
+        stdio: 'ignore',
+      }).unref();
       quitPromptlyForUpdate();
       return {
         mode: 'restarting',
