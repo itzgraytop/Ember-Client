@@ -45,6 +45,8 @@ let currentStatus: AutoUpdateStatus = {
 
 let stagedUpdate: StagedUpdate | null = null;
 let activeCheckOrDownload: Promise<AppUpdateInfo> | null = null;
+let lastKnownAssetSha256: string | null = null;
+let lastKnownAssetSize = 0;
 let isApplyingUpdate = false;
 let gameExitWatchTimer: NodeJS.Timeout | null = null;
 let periodicCheckTimer: NodeJS.Timeout | null = null;
@@ -102,8 +104,9 @@ export function getAutoUpdateStatus(): AutoUpdateStatus {
 }
 
 /**
- * Returns true if any Minecraft: Java Edition profile launched by Ember Client
- * OR Minecraft: Bedrock Edition (Windows) is currently running.
+ * Returns true if any Minecraft: Java Edition process (launched by Ember Client or
+ * running externally / surviving a launcher restart) OR Minecraft: Bedrock Edition
+ * (Windows) is currently running.
  */
 export async function isAnyMinecraftRunning(): Promise<boolean> {
   if (getRunningProfileIds().length > 0) {
@@ -113,15 +116,32 @@ export async function isAnyMinecraftRunning(): Promise<boolean> {
   if (process.platform === 'win32') {
     try {
       const { stdout } = await execFileAsync(
-        'tasklist',
-        ['/FI', 'IMAGENAME eq Minecraft.Windows.exe', '/NH'],
-        { timeout: 3000, windowsHide: true }
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$p = Get-CimInstance Win32_Process -Filter "Name='Minecraft.Windows.exe' OR Name='javaw.exe' OR Name='java.exe'" -ErrorAction SilentlyContinue; if ($p | Where-Object { $_.Name -ieq 'Minecraft.Windows.exe' -or ($_.CommandLine -and ($_.CommandLine -match 'net\\.minecraft|minecraft|fabricmc|knotclient|modlauncher|optifine')) }) { 'RUNNING' }`,
+        ],
+        { timeout: 3500, windowsHide: true }
       );
-      if (stdout.toLowerCase().includes('minecraft.windows.exe')) {
+      if (stdout.includes('RUNNING')) {
         return true;
       }
     } catch {
-      // Non-fatal if tasklist unavailable
+      // Fallback to fast tasklist check for Bedrock
+      try {
+        const { stdout } = await execFileAsync(
+          'tasklist',
+          ['/FI', 'IMAGENAME eq Minecraft.Windows.exe', '/NH'],
+          { timeout: 3000, windowsHide: true }
+        );
+        if (stdout.toLowerCase().includes('minecraft.windows.exe')) {
+          return true;
+        }
+      } catch {
+        // Non-fatal
+      }
     }
   }
 
@@ -168,13 +188,16 @@ export async function checkForAppUpdates(): Promise<AppUpdateInfo> {
         name: string;
         browser_download_url: string;
         size: number;
+        digest?: string | null;
       }>;
     };
 
     const latestVersion = (release.tag_name ?? '').replace(/^v/i, '') || null;
     const assets = release.assets ?? [];
 
-    let matchedAsset: { name: string; browser_download_url: string; size: number } | undefined;
+    let matchedAsset:
+      | { name: string; browser_download_url: string; size: number; digest?: string | null }
+      | undefined;
     if (process.platform === 'win32') {
       const installKind = detectInstallKind();
       if (installKind === 'windows-installed') {
@@ -195,6 +218,13 @@ export async function checkForAppUpdates(): Promise<AppUpdateInfo> {
     }
 
     const updateAvailable = Boolean(latestVersion && isVersionNewer(latestVersion, currentVersion));
+    const rawDigest = typeof matchedAsset?.digest === 'string' ? matchedAsset.digest.trim() : '';
+    const assetSha256 = rawDigest.toLowerCase().startsWith('sha256:')
+      ? rawDigest.slice('sha256:'.length).trim().toLowerCase()
+      : null;
+
+    lastKnownAssetSha256 = assetSha256;
+    lastKnownAssetSize = matchedAsset?.size ?? 0;
 
     return {
       currentVersion,
@@ -206,6 +236,7 @@ export async function checkForAppUpdates(): Promise<AppUpdateInfo> {
       assetName: matchedAsset?.name ?? null,
       assetDownloadUrl: matchedAsset?.browser_download_url ?? null,
       assetSize: matchedAsset?.size ?? 0,
+      assetSha256,
       checkedAt,
     };
   } catch (err) {
@@ -251,7 +282,7 @@ interface UpdateAttemptRecord {
 }
 
 const ANTI_LOOP_WINDOW_MS = 15 * 60 * 1000;
-const MAX_AUTO_ATTEMPTS_PER_VERSION = 2;
+const MAX_AUTO_ATTEMPTS_PER_VERSION = 1;
 
 function getAttemptRecordPath(): string {
   return path.join(getAppPaths().root, 'last-update-attempt.json');
@@ -685,10 +716,21 @@ async function runAutomaticCheckAndStage(silent: boolean): Promise<AppUpdateInfo
   });
 
   try {
+    // If GitHub didn't supply a SHA-256 digest, remove any existing temp file so we never
+    // reuse a potentially corrupt cached installer by file size alone.
+    if (!info.assetSha256 && fs.existsSync(destPath)) {
+      try {
+        fs.unlinkSync(destPath);
+      } catch {
+        // ignore
+      }
+    }
+
     await downloadFileVerified({
       url: info.assetDownloadUrl,
       destination: destPath,
       size: info.assetSize > 0 ? info.assetSize : undefined,
+      sha256: info.assetSha256 ?? undefined,
       onProgress: (downloaded, total) => {
         const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
         setStatus({
@@ -839,9 +881,20 @@ export async function downloadAndInstallAppUpdate(
       error: undefined,
     });
 
+    // Remove any stale staged file before manual download so we always fetch fresh/verified bytes
+    if (!lastKnownAssetSha256 && fs.existsSync(destPath)) {
+      try {
+        fs.unlinkSync(destPath);
+      } catch {
+        // ignore
+      }
+    }
+
     await downloadFileVerified({
       url: downloadUrl,
       destination: destPath,
+      size: lastKnownAssetSize > 0 ? lastKnownAssetSize : undefined,
+      sha256: lastKnownAssetSha256 ?? undefined,
       onProgress: (downloaded, total) => {
         const pct = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
         setStatus({
@@ -855,9 +908,11 @@ export async function downloadAndInstallAppUpdate(
       },
     });
 
-    // If silent auto-update previously failed on Windows Setup, launch the installer UI
-    // interactively (with cwd=%TEMP% so no install folder lock is held).
-    if (previouslyFailedAuto && installKind === 'windows-installed') {
+    const mcRunning = await isAnyMinecraftRunning();
+
+    // If silent auto-update previously failed on Windows Setup and Minecraft is NOT running,
+    // launch the installer UI interactively (with cwd=%TEMP% so no install folder lock is held).
+    if (previouslyFailedAuto && installKind === 'windows-installed' && !mcRunning) {
       spawn(destPath, [], {
         cwd: os.tmpdir(),
         detached: true,
@@ -880,7 +935,6 @@ export async function downloadAndInstallAppUpdate(
       installKind,
     };
 
-    const mcRunning = await isAnyMinecraftRunning();
     void tryApplyStagedUpdate(false);
 
     if (mcRunning) {

@@ -1,8 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
-import { Readable } from 'node:stream';
 
 const TRUSTED_DOWNLOAD_HOSTS = new Set([
   'piston-meta.mojang.com',
@@ -77,6 +75,7 @@ export interface DownloadJob {
   url: string;
   destination: string;
   sha1?: string;
+  sha256?: string;
   sha512?: string;
   size?: number;
   headers?: Record<string, string>;
@@ -91,11 +90,14 @@ export async function downloadFileVerified(
 ): Promise<void> {
   assertTrustedHttpsUrl(job.url, job.extraAllowedHost);
 
-  // Skip if already present and hash matches
+  // Skip if already present and verified hash matches
   if (fs.existsSync(job.destination)) {
     if (job.sha512) {
       const existing = await computeFileHash(job.destination, 'sha512');
       if (existing.toLowerCase() === job.sha512.toLowerCase()) return;
+    } else if (job.sha256) {
+      const existing = await computeFileHash(job.destination, 'sha256');
+      if (existing.toLowerCase() === job.sha256.toLowerCase()) return;
     } else if (job.sha1) {
       const existing = await computeFileHash(job.destination, 'sha1');
       if (existing.toLowerCase() === job.sha1.toLowerCase()) return;
@@ -131,31 +133,73 @@ export async function downloadFileVerified(
         assertTrustedHttpsUrl(response.url, job.extraAllowedHost);
       }
 
-      const nodeStream = Readable.fromWeb(response.body as unknown as import('node:stream/web').ReadableStream);
-      if (job.onProgress) {
-        const headerLen = parseInt(response.headers.get('content-length') ?? '0', 10) || 0;
-        const totalBytes = headerLen > 0 ? headerLen : job.size ?? 0;
-        let downloadedBytes = 0;
-        let lastReportedAt = 0;
-        nodeStream.on('data', (chunk: Buffer) => {
-          downloadedBytes += chunk.length;
-          const now = Date.now();
-          if (now - lastReportedAt >= 150 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
-            lastReportedAt = now;
-            job.onProgress?.(downloadedBytes, totalBytes);
+      const headerLen = parseInt(response.headers.get('content-length') ?? '0', 10) || 0;
+      const totalBytes = headerLen > 0 ? headerLen : job.size ?? 0;
+      let downloadedBytes = 0;
+      let lastReportedAt = 0;
+
+      // Read Web ReadableStream sequentially and write each chunk completely to disk
+      // before requesting the next chunk. Avoids Node Readable.fromWeb + on('data') + pipeline
+      // backpressure races that can corrupt bytes mid-file on large downloads.
+      const reader = response.body.getReader();
+      const fh = await fs.promises.open(tempPath, 'w');
+      try {
+        while (true) {
+          if (signal?.aborted) {
+            await reader.cancel().catch(() => undefined);
+            throw new Error('Download cancelled.');
           }
-        });
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            let offset = 0;
+            while (offset < value.byteLength) {
+              const { bytesWritten } = await fh.write(value, offset, value.byteLength - offset);
+              if (bytesWritten <= 0) {
+                throw new Error('Disk write returned 0 bytes.');
+              }
+              offset += bytesWritten;
+            }
+            downloadedBytes += value.byteLength;
+            if (job.onProgress) {
+              const now = Date.now();
+              if (now - lastReportedAt >= 150 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
+                lastReportedAt = now;
+                job.onProgress(downloadedBytes, totalBytes);
+              }
+            }
+          }
+        }
+        await fh.sync();
+      } finally {
+        await fh.close();
+        reader.releaseLock();
       }
-      await pipeline(nodeStream, fs.createWriteStream(tempPath));
+
+      const finalSize = fs.statSync(tempPath).size;
+      if (headerLen > 0 && finalSize !== headerLen) {
+        throw new Error(
+          `Incomplete download for ${path.basename(job.destination)} (${finalSize}/${headerLen} bytes)`
+        );
+      }
+      if (job.size && job.size > 0 && finalSize !== job.size) {
+        throw new Error(
+          `Size mismatch for ${path.basename(job.destination)} (${finalSize}/${job.size} bytes)`
+        );
+      }
       if (job.onProgress) {
-        const finalSize = fs.statSync(tempPath).size;
-        job.onProgress(finalSize, job.size && job.size > 0 ? job.size : finalSize);
+        job.onProgress(finalSize, totalBytes > 0 ? totalBytes : finalSize);
       }
 
       if (job.sha512) {
         const actual = await computeFileHash(tempPath, 'sha512');
         if (actual.toLowerCase() !== job.sha512.toLowerCase()) {
           throw new Error(`SHA-512 verification failed for ${path.basename(job.destination)}`);
+        }
+      } else if (job.sha256) {
+        const actual = await computeFileHash(tempPath, 'sha256');
+        if (actual.toLowerCase() !== job.sha256.toLowerCase()) {
+          throw new Error(`SHA-256 verification failed for ${path.basename(job.destination)}`);
         }
       } else if (job.sha1) {
         const actual = await computeFileHash(tempPath, 'sha1');
@@ -164,6 +208,11 @@ export async function downloadFileVerified(
         }
       }
 
+      try {
+        if (fs.existsSync(job.destination)) fs.unlinkSync(job.destination);
+      } catch {
+        // ignore if rename overwrites it
+      }
       fs.renameSync(tempPath, job.destination);
       return;
     } catch (err) {

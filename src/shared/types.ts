@@ -653,6 +653,7 @@ export interface AppUpdateInfo {
   assetName: string | null;
   assetDownloadUrl: string | null;
   assetSize: number;
+  assetSha256?: string | null;
   checkedAt: string;
   error?: string;
 }
