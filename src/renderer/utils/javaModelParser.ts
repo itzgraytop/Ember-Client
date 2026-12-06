@@ -39,6 +39,7 @@ function evalJavaNumber(raw: string): number {
     .replace(/\(float\)|\(double\)|\(int\)/gi, '')
     .replace(/Math\.PI/g, String(Math.PI))
     .replace(/Mth\.PI/g, String(Math.PI))
+    .replace(/Mth\.DEG_TO_RAD/g, String(Math.PI / 180))
     .replace(/([0-9.])([fFdDlL])\b/g, '$1')
     .replace(/\s+/g, '');
 
@@ -183,8 +184,6 @@ function parseBuilderCubes(expr: string): ParsedJavaCube[] {
             mirror,
           });
         }
-        // Reset mirror after each box in standard Blockbench Mojang/Fabric chains
-        curMirror = false;
       }
     }
     callRegex.lastIndex = closeIdx + 1;
@@ -204,7 +203,7 @@ function parseTransformPose(expr: string): {
   const rotation: [number, number, number] = [0, 0, 0];
 
   const fnMatch = expr.match(
-    /(?:ModelTransform|PartPose)\.(of|pivot|rotation|offsetAndRotation|offset)\s*\(/
+    /(?:ModelTransform|PartPose)\.(of|pivot|origin|rotation|offsetAndRotation|offset)\s*\(/
   );
   if (!fnMatch || fnMatch.index === undefined) {
     return { pivot, rotation };
@@ -222,7 +221,7 @@ function parseTransformPose(expr: string): {
     rotation[0] = evalJavaNumber(args[3]);
     rotation[1] = evalJavaNumber(args[4]);
     rotation[2] = evalJavaNumber(args[5]);
-  } else if ((fn === 'of' || fn === 'pivot' || fn === 'offset') && args.length >= 3) {
+  } else if ((fn === 'of' || fn === 'pivot' || fn === 'origin' || fn === 'offset') && args.length >= 3) {
     pivot[0] = evalJavaNumber(args[0]);
     pivot[1] = evalJavaNumber(args[1]);
     pivot[2] = evalJavaNumber(args[2]);
@@ -265,7 +264,7 @@ export function parseJavaModelGeometry(source: string): ParsedJavaModel {
 
   // ---- Pass 1: Modern Fabric/Mojang/Forge (`parent.addChild(...)` / `parent.addOrReplaceChild(...)`) ----
   const addChildRegex =
-    /(?:(?:ModelPartData|PartDefinition|var)\s+([A-Za-z0-9_]+)\s*=\s*)?([A-Za-z0-9_]+)\.(addChild|addOrReplaceChild)\s*\(/g;
+    /(?:(?:(?:ModelPartData|PartDefinition|var)\s+)?([A-Za-z0-9_]+)\s*=\s*)?([A-Za-z0-9_]+)\.(addChild|addOrReplaceChild)\s*\(/g;
   let m: RegExpExecArray | null;
   while ((m = addChildRegex.exec(clean)) !== null) {
     const assignedVar = m[1] || '';

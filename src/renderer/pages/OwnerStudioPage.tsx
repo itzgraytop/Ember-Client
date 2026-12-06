@@ -1,17 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  Archive,
   CheckCircle2,
   Code2,
   Edit3,
   Eye,
   EyeOff,
-  FolderOpen,
   Gift,
   Image as ImageIcon,
   Plus,
-  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -27,11 +24,11 @@ import type {
   CosmeticRarity,
   CosmeticsStoreState,
   MinecraftAccount,
-  ScannedCosmeticZip,
   StoreCosmeticItem,
 } from '../../shared/types';
 import { DEFAULT_COSMETIC_CATEGORIES, DEFAULT_COSMETIC_RARITIES } from '../../shared/defaults';
 import { CapePreview3D } from '../components/CapePreview3D';
+import { parseJavaModelGeometry } from '../utils/javaModelParser';
 
 interface OwnerStudioPageProps {
   activeAccount: MinecraftAccount | null;
@@ -41,6 +38,16 @@ interface OwnerStudioPageProps {
 function cleanErr(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   return raw.replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '').trim();
+}
+
+function humanizeName(fileName: string): string {
+  return fileName
+    .replace(/\.(java|png|jpg|jpeg|webp)$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
 export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount, onNotify }) => {
@@ -58,18 +65,12 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
   const [checkoutUrl, setCheckoutUrl] = useState('');
   const [previewColor, setPreviewColor] = useState('#dc2626');
   const [textureDataUrl, setTextureDataUrl] = useState<string | null>(null);
+  const [textureFileName, setTextureFileName] = useState<string | null>(null);
+  const [textureDims, setTextureDims] = useState<{ w: number; h: number } | null>(null);
   const [catalogPhotoDataUrl, setCatalogPhotoDataUrl] = useState<string | null>(null);
-  const [sourceZipName, setSourceZipName] = useState<string | undefined>(undefined);
-  const [javaModels, setJavaModels] = useState<CosmeticJavaModelFile[]>([]);
-  const [selectedJavaModelIdx, setSelectedJavaModelIdx] = useState<number>(0);
+  const [javaModel, setJavaModel] = useState<CosmeticJavaModelFile | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  // Zip Import Folder State
-  const [importFolderPath, setImportFolderPath] = useState<string>('');
-  const [scannedZips, setScannedZips] = useState<ScannedCosmeticZip[]>([]);
-  const [selectedTexByZip, setSelectedTexByZip] = useState<Record<string, number>>({});
-  const [scanningZips, setScanningZips] = useState(false);
 
   // Custom Categories & Rarities State
   const [newCategoryLabel, setNewCategoryLabel] = useState('');
@@ -78,6 +79,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
   const [metaBusy, setMetaBusy] = useState(false);
 
   const formCardRef = useRef<HTMLFormElement | null>(null);
+  const javaInputRef = useRef<HTMLInputElement | null>(null);
+  const textureInputRef = useRef<HTMLInputElement | null>(null);
   const catalogPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Player Grant Lookup State
@@ -106,31 +109,13 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     }
   };
 
-  const loadImportZips = async () => {
-    setScanningZips(true);
-    try {
-      const res = await window.ember.store.scanImportZips();
-      setImportFolderPath(res.folderPath);
-      setScannedZips(res.zips);
-    } catch {
-      // ignore if locked or unavailable
-    } finally {
-      setScanningZips(false);
-    }
-  };
-
   useEffect(() => {
     void loadState();
-    void loadImportZips();
     const unsubStore = window.ember.store.onUpdated(() => {
       void loadState();
     });
-    const unsubImports = window.ember.store.onImportsUpdated(() => {
-      void loadImportZips();
-    });
     return () => {
       unsubStore();
-      unsubImports();
     };
   }, []);
 
@@ -143,13 +128,10 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
   const getRarityDef = (rarityId: string) =>
     rarities.find((r) => r.id === rarityId) ?? { id: rarityId, label: rarityId, color: '#a1a1aa' };
 
-  const activeOrderedJavaModels =
-    javaModels.length > 1 && selectedJavaModelIdx > 0 && selectedJavaModelIdx < javaModels.length
-      ? [
-          javaModels[selectedJavaModelIdx],
-          ...javaModels.filter((_, idx) => idx !== selectedJavaModelIdx),
-        ]
-      : javaModels;
+  const parsedModelStats = useMemo(() => {
+    if (!javaModel?.content) return null;
+    return parseJavaModelGeometry(javaModel.content);
+  }, [javaModel]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -163,10 +145,10 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     setCheckoutUrl('');
     setPreviewColor('#dc2626');
     setTextureDataUrl(null);
+    setTextureFileName(null);
+    setTextureDims(null);
     setCatalogPhotoDataUrl(null);
-    setSourceZipName(undefined);
-    setJavaModels([]);
-    setSelectedJavaModelIdx(0);
+    setJavaModel(null);
     setFormError(null);
   };
 
@@ -182,69 +164,93 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     setCheckoutUrl(item.checkoutUrl);
     setPreviewColor(item.previewColor);
     setTextureDataUrl(item.textureDataUrl);
+    setTextureFileName(item.textureDataUrl ? `${item.name}.png` : null);
+    setTextureDims(item.width && item.height ? { w: item.width, h: item.height } : null);
     setCatalogPhotoDataUrl(item.catalogPhotoDataUrl ?? null);
-    setSourceZipName(item.sourceZipName);
-    setJavaModels(item.javaModels ?? []);
-    setSelectedJavaModelIdx(0);
+    setJavaModel(item.javaModels?.[0] ?? null);
     setFormError(null);
     formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const loadZipIntoBuilder = (zip: ScannedCosmeticZip, texIndexOverride?: number) => {
-    const texIdx = texIndexOverride ?? selectedTexByZip[zip.zipFileName] ?? 0;
-    const chosenTex = zip.textures[texIdx] ?? zip.textures[0] ?? null;
-    const looksLikeCape =
-      chosenTex &&
-      chosenTex.width &&
-      chosenTex.height &&
-      chosenTex.width === chosenTex.height * 2 &&
-      [64, 128, 256, 512, 1024].includes(chosenTex.width) &&
-      zip.javaModels.length === 0;
-
-    setEditingId(null);
-    setName(zip.suggestedName);
-    if (looksLikeCape && categories.some((c) => c.id === 'cape')) {
-      setCategory('cape');
-    } else if (zip.javaModels.length > 0 && category === 'cape') {
-      setCategory(categories.find((c) => c.id !== 'cape')?.id ?? categories[0]?.id ?? 'wings');
-    }
-    setDescription(
-      zip.javaModels.length > 0
-        ? `Custom 3D cosmetic imported from ${zip.zipFileName} (${zip.javaModels.map((m) => m.fileName).join(', ')}).`
-        : `Custom cosmetic imported from ${zip.zipFileName}.`
-    );
-    setTextureDataUrl(chosenTex ? chosenTex.dataUrl : null);
-    setSourceZipName(zip.zipFileName);
-    setJavaModels(zip.javaModels);
-    setSelectedJavaModelIdx(0);
+  const handleJavaModelPick = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormError(null);
-    onNotify(
-      zip.javaModels.length > 0
-        ? `Loaded 3D model from "${zip.zipFileName}" into live 3D Preview!`
-        : `Loaded "${zip.zipFileName}" into the cosmetic builder.`
-    );
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.java')) {
+      setFormError('Please select a Blockbench exported .java model file.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      setFormError('Java model file exceeds 512 KB limit.');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      const parsed = parseJavaModelGeometry(content);
+      if (parsed.totalCubes === 0) {
+        setFormError(
+          `Loaded "${file.name}", but no 3D cuboids were found. Export from Blockbench as a Java Entity Model (Fabric/Yarn, Forge/Mojang, or Modded Entity).`
+        );
+      }
+      const modelEntry: CosmeticJavaModelFile = {
+        fileName: file.name,
+        className: parsed.className,
+        textureWidth: parsed.textureWidth,
+        textureHeight: parsed.textureHeight,
+        partNames: parsed.bones.map((b) => b.id),
+        content,
+      };
+      setJavaModel(modelEntry);
+      if (!name.trim()) {
+        setName(humanizeName(file.name));
+      }
+      if (category === 'cape') {
+        const nonCape = categories.find((c) => c.id !== 'cape');
+        if (nonCape) setCategory(nonCape.id);
+      }
+      if (parsed.totalCubes > 0) {
+        onNotify(
+          `Loaded "${file.name}" (${parsed.bones.length} bones, ${parsed.totalCubes} cuboids, ${parsed.textureWidth}×${parsed.textureHeight} UV) into 3D Preview!`
+        );
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   const handleTexturePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormError(null);
     const file = e.target.files?.[0];
     if (!file) return;
-    if (category === 'cape' && javaModels.length === 0 && !file.name.toLowerCase().endsWith('.png')) {
-      setFormError('Capes must be 2:1 .png files (64×32, 128×64, 256×128, 512×256, or 1024×512).');
+    if (!file.name.toLowerCase().endsWith('.png')) {
+      setFormError('Texture file must be a .png image.');
+      e.target.value = '';
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
-      setFormError('Texture image exceeds 2 MB limit.');
+      setFormError('Texture PNG exceeds 2 MB limit.');
+      e.target.value = '';
       return;
     }
-    if (!name) {
-      setName(file.name.replace(/\.(png|jpg|jpeg|webp)$/i, ''));
+    if (!name.trim()) {
+      setName(humanizeName(file.name));
     }
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') setTextureDataUrl(reader.result);
+      if (typeof reader.result === 'string') {
+        const dataUrl = reader.result;
+        setTextureDataUrl(dataUrl);
+        setTextureFileName(file.name);
+        const img = new Image();
+        img.onload = () => setTextureDims({ w: img.width, h: img.height });
+        img.src = dataUrl;
+      }
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   const handleCatalogPhotoPick = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -253,6 +259,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
       setFormError('Store catalog photo exceeds 2 MB limit.');
+      e.target.value = '';
       return;
     }
     const reader = new FileReader();
@@ -344,6 +351,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
     setFormError(null);
     const parsedDollars = parseFloat(priceDollars);
     const priceCents = Number.isFinite(parsedDollars) ? Math.max(0, Math.round(parsedDollars * 100)) : 0;
+    const javaModelsPayload = javaModel ? [javaModel] : [];
 
     setSaving(true);
     try {
@@ -362,8 +370,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
             previewColor,
             textureDataUrl,
             catalogPhotoDataUrl,
-            sourceZipName,
-            javaModels: activeOrderedJavaModels,
+            javaModels: javaModelsPayload,
           },
           actor
         );
@@ -382,8 +389,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
             previewColor,
             textureDataUrl,
             catalogPhotoDataUrl,
-            sourceZipName,
-            javaModels: activeOrderedJavaModels,
+            javaModels: javaModelsPayload,
           },
           actor
         );
@@ -421,13 +427,15 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
       ? 'FREE'
       : `$${parsedPriceNum.toFixed(2)}`;
 
+  const activeJavaModels = javaModel ? [javaModel] : [];
+
   return (
     <div className="stack" style={{ gap: 16 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
         <div>
           <h1 className="page-title">Ember Client Studio — Owner Console</h1>
           <p className="page-subtitle">
-            Import 3D <code>.java</code> + <code>.png</code> cosmetics from <code>.zip</code> packages, set custom catalog photos, manage categories & rarities, and publish live.
+            Import a Blockbench <code>.java</code> 3D model + <code>.png</code> texture directly, add a custom store catalog photo, manage categories & rarities, and publish live.
           </p>
         </div>
         <span className="badge badge-accent" style={{ padding: '5px 12px', fontSize: 12 }}>
@@ -463,7 +471,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
         </div>
       )}
 
-      {/* REWORKED: Cosmetic Builder + Live .java 3D Model Studio */}
+      {/* Two-File Blockbench Cosmetic Builder + Live 3D Studio */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: 16, alignItems: 'start' }}>
         <form ref={formCardRef} onSubmit={handleSaveItem} className="card stack" style={{ gap: 14 }}>
           <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -472,10 +480,10 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
                 {editingId ? `Editing Cosmetic: ${name}` : 'Cosmetic Studio Builder'}
               </h2>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                Select a <code>.zip</code> from your drop folder to preview its real <code>.java</code> 3D model live, or upload textures directly.
+                Pick your Blockbench <code>.java</code> model (pivots, rotations & bones load directly) and your <code>.png</code> texture.
               </div>
             </div>
-            {(editingId || sourceZipName || javaModels.length > 0 || catalogPhotoDataUrl) && (
+            {(editingId || javaModel || textureDataUrl || catalogPhotoDataUrl) && (
               <button type="button" className="btn btn-sm" onClick={resetForm}>
                 <RotateCcw size={12} /> {editingId ? 'Cancel Edit' : 'Reset Builder'}
               </button>
@@ -484,260 +492,105 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
 
           {formError && <div className="banner banner-danger">{formError}</div>}
 
-          {/* Step 1: Drop Folder .zip Picker (loads real .java 3D model immediately into preview!) */}
-          <div className="card-elevated stack" style={{ gap: 10 }}>
-            <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
-              <div className="row" style={{ gap: 7 }}>
-                <Archive size={15} color="var(--accent-hover)" />
-                <strong style={{ fontSize: 13 }}>
-                  1. Import from Cosmetic .zip Drop Folder ({scannedZips.length})
-                </strong>
-              </div>
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={async () => {
-                    const dir = await window.ember.store.openImportFolder();
-                    setImportFolderPath(dir);
-                  }}
-                >
-                  <FolderOpen size={12} /> Open Drop Folder
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={async () => {
-                    const picked = await window.ember.store.pickImportZip();
-                    if (picked) {
-                      await loadImportZips();
-                      loadZipIntoBuilder(picked);
-                    }
-                  }}
-                >
-                  <Upload size={12} /> Pick .zip
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={scanningZips}
-                  onClick={() => void loadImportZips()}
-                  title="Rescan drop folder"
-                >
-                  <RefreshCw size={12} />
-                </button>
-              </div>
-            </div>
-
-            {importFolderPath && (
-              <div style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
-                <code>{importFolderPath}</code>
-              </div>
-            )}
-
-            {scannedZips.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                Drop any <code>.zip</code> containing a Blockbench <code>.java</code> model + <code>.png</code> texture into this folder and click it here to render its 3D model live.
-              </div>
-            ) : (
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-                  gap: 8,
-                  maxHeight: 220,
-                  overflowY: 'auto',
-                  paddingRight: 2,
-                }}
-              >
-                {scannedZips.map((zip) => {
-                  const isSelected = sourceZipName === zip.zipFileName;
-                  const texIdx = selectedTexByZip[zip.zipFileName] ?? 0;
-                  const activeTex = zip.textures[texIdx] ?? zip.textures[0] ?? null;
-                  const alreadyInShop = (state?.items ?? []).some(
-                    (i) => i.sourceZipName === zip.zipFileName
-                  );
-                  return (
-                    <div
-                      key={zip.zipFileName}
-                      onClick={() => loadZipIntoBuilder(zip)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          loadZipIntoBuilder(zip);
-                        }
-                      }}
-                      style={{
-                        padding: 8,
-                        borderRadius: 8,
-                        background: isSelected ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                        border: `1px solid ${isSelected ? 'var(--accent)' : 'var(--border-color)'}`,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
-                      }}
-                    >
-                      <div className="row" style={{ gap: 8, minWidth: 0 }}>
-                        <div
-                          style={{
-                            width: 38,
-                            height: 38,
-                            borderRadius: 6,
-                            background: '#0d0809',
-                            border: '1px solid var(--border-color)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            overflow: 'hidden',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {activeTex ? (
-                            <img
-                              src={activeTex.dataUrl}
-                              alt={activeTex.fileName}
-                              style={{
-                                width: '100%',
-                                height: '100%',
-                                objectFit: 'contain',
-                                imageRendering: 'pixelated',
-                              }}
-                            />
-                          ) : (
-                            <Archive size={16} color="var(--text-muted)" />
-                          )}
-                        </div>
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div
-                            style={{
-                              fontWeight: 700,
-                              fontSize: 12.5,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                            title={zip.zipFileName}
-                          >
-                            {zip.suggestedName}
-                          </div>
-                          <div className="row" style={{ gap: 4, marginTop: 2, flexWrap: 'wrap' }}>
-                            <span className="badge" style={{ fontSize: 10, padding: '1px 5px' }}>
-                              <Code2 size={9} /> {zip.javaModels.length} .java
-                            </span>
-                            <span className="badge" style={{ fontSize: 10, padding: '1px 5px' }}>
-                              <ImageIcon size={9} /> {zip.textures.length} .png
-                            </span>
-                            {alreadyInShop && (
-                              <span
-                                className="badge badge-success"
-                                style={{ fontSize: 10, padding: '1px 5px' }}
-                              >
-                                In Shop
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {zip.textures.length > 1 && (
-                        <div
-                          className="row"
-                          style={{ gap: 4, flexWrap: 'wrap' }}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {zip.textures.map((t, idx) => (
-                            <button
-                              key={t.entryPath}
-                              type="button"
-                              className={`btn btn-sm ${idx === texIdx ? 'btn-primary' : ''}`}
-                              style={{ padding: '1px 6px', fontSize: 10 }}
-                              onClick={() => {
-                                setSelectedTexByZip((prev) => ({ ...prev, [zip.zipFileName]: idx }));
-                                loadZipIntoBuilder(zip, idx);
-                              }}
-                            >
-                              {t.fileName}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {javaModels.length > 0 && (
-              <div
-                className="row-between"
-                style={{
-                  paddingTop: 6,
-                  borderTop: '1px solid var(--border-color)',
-                  flexWrap: 'wrap',
-                  gap: 6,
-                }}
-              >
-                <div className="row" style={{ gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}>
-                  <span className="badge badge-success">
-                    <Code2 size={11} /> 3D .java Active
-                  </span>
-                  {javaModels.length > 1 ? (
-                    javaModels.map((jm, idx) => (
-                      <button
-                        key={jm.fileName}
-                        type="button"
-                        className={`btn btn-sm ${idx === selectedJavaModelIdx ? 'btn-primary' : ''}`}
-                        style={{ padding: '2px 7px', fontSize: 11 }}
-                        onClick={() => setSelectedJavaModelIdx(idx)}
-                      >
-                        {jm.fileName}
-                      </button>
-                    ))
-                  ) : (
-                    <code>{javaModels[0].fileName}</code>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    setJavaModels([]);
-                    setSourceZipName(undefined);
-                    setSelectedJavaModelIdx(0);
-                  }}
-                >
-                  Clear .java Model
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Step 2: Store Catalog Photo + 3D Texture */}
+          {/* Two Direct File Imports: 1) Blockbench .java Model + 2) .png Texture */}
           <div className="grid-2">
-            <div className="card-elevated stack" style={{ gap: 8 }}>
+            {/* Import 1: Blockbench .java Model */}
+            <div
+              className="card-elevated stack"
+              style={{
+                gap: 9,
+                borderColor: javaModel ? 'var(--accent)' : 'var(--border-color)',
+              }}
+            >
               <div className="row-between">
-                <strong style={{ fontSize: 12.5 }}>2. Store Catalog Photo (Custom Thumbnail)</strong>
-                {catalogPhotoDataUrl && (
+                <div className="row" style={{ gap: 6 }}>
+                  <Code2 size={15} color="var(--accent-hover)" />
+                  <strong style={{ fontSize: 13 }}>1. Blockbench Model (.java)</strong>
+                </div>
+                {javaModel && (
                   <button
                     type="button"
                     className="btn btn-sm"
                     style={{ padding: '2px 6px', fontSize: 11 }}
-                    onClick={() => setCatalogPhotoDataUrl(null)}
+                    onClick={() => setJavaModel(null)}
                   >
                     <X size={11} /> Clear
                   </button>
                 )}
               </div>
+
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                {javaModel && parsedModelStats ? (
+                  <div className="stack" style={{ gap: 3 }}>
+                    <div>
+                      <code>{javaModel.fileName}</code>
+                    </div>
+                    <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+                      <span className="badge badge-success">
+                        {parsedModelStats.bones.length} bones • {parsedModelStats.totalCubes} cuboids
+                      </span>
+                      <span className="badge">
+                        UV {parsedModelStats.textureWidth}×{parsedModelStats.textureHeight}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  'Optional for standard capes. Required for 3D Blockbench cosmetics — pivots, bone hierarchy & rotations are read straight from this file.'
+                )}
+              </div>
+
+              <input
+                ref={javaInputRef}
+                type="file"
+                accept=".java"
+                style={{ display: 'none' }}
+                onChange={handleJavaModelPick}
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => javaInputRef.current?.click()}
+              >
+                <Upload size={12} /> {javaModel ? 'Change .java Model' : 'Pick .java Model'}
+              </button>
+            </div>
+
+            {/* Import 2: .png Texture */}
+            <div
+              className="card-elevated stack"
+              style={{
+                gap: 9,
+                borderColor: textureDataUrl ? 'var(--accent)' : 'var(--border-color)',
+              }}
+            >
+              <div className="row-between">
+                <div className="row" style={{ gap: 6 }}>
+                  <ImageIcon size={15} color="var(--accent-hover)" />
+                  <strong style={{ fontSize: 13 }}>2. Texture File (.png)</strong>
+                </div>
+                {textureDataUrl && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ padding: '2px 6px', fontSize: 11 }}
+                    onClick={() => {
+                      setTextureDataUrl(null);
+                      setTextureFileName(null);
+                      setTextureDims(null);
+                    }}
+                  >
+                    <X size={11} /> Clear
+                  </button>
+                )}
+              </div>
+
               <div className="row" style={{ gap: 10 }}>
                 <div
                   style={{
-                    width: 54,
-                    height: 54,
-                    borderRadius: 8,
-                    background: `${previewColor}22`,
+                    width: 46,
+                    height: 46,
+                    borderRadius: 7,
+                    background: '#0d0809',
                     border: '1px solid var(--border-color)',
                     display: 'flex',
                     alignItems: 'center',
@@ -746,75 +599,120 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
                     flexShrink: 0,
                   }}
                 >
-                  {catalogPhotoDataUrl ? (
+                  {textureDataUrl ? (
                     <img
-                      src={catalogPhotoDataUrl}
-                      alt="Catalog thumbnail"
-                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      src={textureDataUrl}
+                      alt="Model texture"
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'contain',
+                        imageRendering: 'pixelated',
+                      }}
                     />
                   ) : (
-                    <ImageIcon size={20} color="var(--text-muted)" />
+                    <ImageIcon size={18} color="var(--text-muted)" />
                   )}
                 </div>
-                <div className="stack" style={{ gap: 5, flex: 1 }}>
-                  <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                    Optional photo displayed on the Store card (PNG, JPG, WebP, GIF).
-                  </div>
-                  <input
-                    ref={catalogPhotoInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    style={{ display: 'none' }}
-                    onChange={handleCatalogPhotoPick}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => catalogPhotoInputRef.current?.click()}
-                  >
-                    <Upload size={12} /> {catalogPhotoDataUrl ? 'Change Photo' : 'Upload Catalog Photo'}
-                  </button>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', minWidth: 0, flex: 1 }}>
+                  {textureDataUrl ? (
+                    <div className="stack" style={{ gap: 3 }}>
+                      <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <code>{textureFileName || 'texture.png'}</code>
+                      </div>
+                      {textureDims && (
+                        <span className="badge badge-success">
+                          {textureDims.w}×{textureDims.h} PNG
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    'Wraps onto the .java model UV map (or serves as the 2:1 cape PNG for capes).'
+                  )}
                 </div>
               </div>
-            </div>
 
-            <div className="card-elevated stack" style={{ gap: 8 }}>
-              <div className="row-between">
-                <strong style={{ fontSize: 12.5 }}>
-                  {category === 'cape' && javaModels.length === 0
-                    ? '3. Cape Texture (.png, 64×32+)'
-                    : '3. 3D Model UV Texture (.png)'}
-                </strong>
-                {textureDataUrl && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    style={{ padding: '2px 6px', fontSize: 11 }}
-                    onClick={() => setTextureDataUrl(null)}
-                  >
-                    <X size={11} /> Clear
-                  </button>
-                )}
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                {javaModels.length > 0
-                  ? 'Auto-filled from your .zip — or upload a different .png UV texture to wrap onto the 3D .java model.'
-                  : category === 'cape'
-                    ? 'Required 2:1 PNG texture for capes (64×32 up to 1024×512).'
-                    : 'Optional texture PNG mapped onto the cosmetic.'}
-              </div>
               <input
-                id="st-file"
+                ref={textureInputRef}
                 type="file"
-                accept={category === 'cape' && javaModels.length === 0 ? 'image/png' : 'image/png,image/jpeg,image/webp'}
-                className="input"
+                accept="image/png,.png"
+                style={{ display: 'none' }}
                 onChange={handleTexturePick}
-                style={{ padding: 5 }}
               />
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => textureInputRef.current?.click()}
+              >
+                <Upload size={12} /> {textureDataUrl ? 'Change .png Texture' : 'Pick .png Texture'}
+              </button>
             </div>
           </div>
 
-          {/* Step 3: Item Details & Labels */}
+          {/* Optional Step 3: Store Catalog Display Photo */}
+          <div className="card-elevated row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
+            <div className="row" style={{ gap: 10, flex: 1, minWidth: 220 }}>
+              <div
+                style={{
+                  width: 50,
+                  height: 50,
+                  borderRadius: 8,
+                  background: `${previewColor}22`,
+                  border: '1px solid var(--border-color)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  overflow: 'hidden',
+                  flexShrink: 0,
+                }}
+              >
+                {catalogPhotoDataUrl ? (
+                  <img
+                    src={catalogPhotoDataUrl}
+                    alt="Catalog thumbnail"
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <ImageIcon size={19} color="var(--text-muted)" />
+                )}
+              </div>
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ fontSize: 12.5 }}>
+                  3. Store Catalog Photo (Optional Custom Thumbnail)
+                </strong>
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  Custom display image shown on the Store & Locker cards (PNG, JPG, WebP, or GIF).
+                </div>
+              </div>
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              <input
+                ref={catalogPhotoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                style={{ display: 'none' }}
+                onChange={handleCatalogPhotoPick}
+              />
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => catalogPhotoInputRef.current?.click()}
+              >
+                <Upload size={12} /> {catalogPhotoDataUrl ? 'Change Photo' : 'Upload Photo'}
+              </button>
+              {catalogPhotoDataUrl && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setCatalogPhotoDataUrl(null)}
+                >
+                  <X size={12} /> Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Item Labels, Category, Rarity & Pricing */}
           <div className="grid-3">
             <div>
               <label className="field-label" htmlFor="st-name">
@@ -961,14 +859,14 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
         {/* Right Sticky Column: Live 3D .java Model Preview + Live Store Card Preview */}
         <div className="stack" style={{ gap: 12 }}>
           <CapePreview3D
-            capeDataUrl={category === 'cape' && javaModels.length === 0 ? textureDataUrl : null}
+            capeDataUrl={category === 'cape' && !javaModel ? textureDataUrl : null}
             capeName={name ? `${name} (${getCategoryLabel(category)})` : `New ${getCategoryLabel(category)} Preview`}
             skinUuid={lookedUpPlayer?.uuid ?? activeAccount?.id}
             skinUsername={lookedUpPlayer?.username ?? activeAccount?.username}
             skinUrl={lookedUpPlayer ? undefined : activeAccount?.skinUrl}
             cosmeticCategory={category}
             cosmeticColor={previewColor}
-            javaModels={activeOrderedJavaModels}
+            javaModels={activeJavaModels}
             modelTextureDataUrl={textureDataUrl}
           />
 
@@ -1027,7 +925,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
                     >
                       {activeRarity.label}
                     </span>
-                    {javaModels.length > 0 && (
+                    {javaModel && (
                       <span className="badge">
                         <Code2 size={10} /> 3D Model
                       </span>
@@ -1257,7 +1155,7 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({ activeAccount,
                         </span>
                         {item.javaModels && item.javaModels.length > 0 && (
                           <span className="badge">
-                            <Code2 size={10} /> {item.javaModels.length} .java
+                            <Code2 size={10} /> .java 3D
                           </span>
                         )}
                         <span className={`badge ${item.published ? 'badge-success' : 'badge-warning'}`}>
