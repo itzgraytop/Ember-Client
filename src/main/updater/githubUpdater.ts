@@ -244,9 +244,19 @@ function resolveStageDestination(
   return path.join(os.tmpdir(), `ember-update-v${safeVer}-${safeAsset}`);
 }
 
+function escapeVbsString(value: string): string {
+  return value.replace(/"/g, '""');
+}
+
+function quitPromptlyForUpdate(): void {
+  setTimeout(() => app.quit(), 350);
+  setTimeout(() => app.exit(0), 2500).unref();
+}
+
 /**
- * Applies an already-downloaded staged update silently with ZERO manual input
- * and automatically restarts Ember Client into the new version.
+ * Applies an already-downloaded staged update silently with ZERO manual input,
+ * ZERO visible command-prompt / Windows Terminal windows, and automatically
+ * restarts Ember Client into the new version.
  */
 function executeSilentInstallAndRestart(staged: StagedUpdate): void {
   appendLauncherLog(
@@ -255,90 +265,91 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
 
   if (staged.installKind === 'windows-portable') {
     const portableExe = process.env.PORTABLE_EXECUTABLE_FILE!;
-    const helperBat = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.bat`);
-    const batContent = [
-      '@echo off',
-      'setlocal',
-      `set "PID=${process.pid}"`,
-      `set "STAGED=${staged.filePath}"`,
-      `set "TARGET=${portableExe}"`,
-      'set /a ATTEMPTS=0',
-      ':wait_pid',
-      'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
-      'if not errorlevel 1 (',
-      '  set /a ATTEMPTS+=1',
-      '  if %ATTEMPTS% LSS 30 (',
-      '    timeout /t 1 /nobreak >nul',
-      '    goto wait_pid',
-      '  )',
-      ')',
-      'set /a RETRIES=0',
-      ':swap_file',
-      'move /y "%STAGED%" "%TARGET%" >nul 2>&1',
-      'if errorlevel 1 (',
-      '  set /a RETRIES+=1',
-      '  if %RETRIES% LSS 20 (',
-      '    timeout /t 1 /nobreak >nul',
-      '    goto swap_file',
-      '  )',
-      ')',
-      'set "ELECTRON_RUN_AS_NODE="',
-      'start "" "%TARGET%"',
-      'del /f /q "%~f0" >nul 2>&1',
+    const helperVbs = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.vbs`);
+    const vbsContent = [
+      'Option Explicit',
+      'On Error Resume Next',
+      'Dim fso, sh, wmi, pid, staged, target, i, procs',
+      'Set fso = CreateObject("Scripting.FileSystemObject")',
+      'Set sh = CreateObject("WScript.Shell")',
+      'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
+      `pid = ${process.pid}`,
+      `staged = "${escapeVbsString(staged.filePath)}"`,
+      `target = "${escapeVbsString(portableExe)}"`,
+      'For i = 1 To 40',
+      '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE ProcessId = " & pid)',
+      '  If Err.Number <> 0 Or procs.Count = 0 Then Exit For',
+      '  WScript.Sleep 500',
+      'Next',
+      'WScript.Sleep 600',
+      'For i = 1 To 30',
+      '  Err.Clear',
+      '  If fso.FileExists(target) Then fso.DeleteFile target, True',
+      '  If Err.Number = 0 Then',
+      '    fso.MoveFile staged, target',
+      '    If Err.Number = 0 Then Exit For',
+      '  End If',
+      '  WScript.Sleep 500',
+      'Next',
+      'sh.Environment("Process").Remove "ELECTRON_RUN_AS_NODE"',
+      'If fso.FileExists(target) Then sh.Run Chr(34) & target & Chr(34), 1, False',
+      'fso.DeleteFile WScript.ScriptFullName, True',
     ].join('\r\n');
-    fs.writeFileSync(helperBat, batContent, 'utf-8');
+    fs.writeFileSync(helperVbs, vbsContent, 'utf-8');
 
-    spawn('cmd.exe', ['/c', helperBat], {
+    spawn('wscript.exe', ['//B', '//Nologo', helperVbs], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
     }).unref();
 
-    setTimeout(() => app.quit(), 350);
+    quitPromptlyForUpdate();
     return;
   }
 
   if (staged.installKind === 'windows-installed') {
     const exePath = process.execPath;
     const exeName = path.basename(exePath);
-    const helperBat = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.bat`);
-    const batContent = [
-      '@echo off',
-      'setlocal',
-      `set "PID=${process.pid}"`,
-      `set "INSTALLER=${staged.filePath}"`,
-      `set "EXE_PATH=${exePath}"`,
-      `set "EXE_NAME=${exeName}"`,
-      'set /a ATTEMPTS=0',
-      ':wait_pid',
-      'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul',
-      'if not errorlevel 1 (',
-      '  set /a ATTEMPTS+=1',
-      '  if %ATTEMPTS% LSS 30 (',
-      '    timeout /t 1 /nobreak >nul',
-      '    goto wait_pid',
-      '  )',
-      ')',
-      'timeout /t 1 /nobreak >nul',
-      'set "ELECTRON_RUN_AS_NODE="',
-      'start "" /wait "%INSTALLER%" /S --updated --force-run',
-      'del /f /q "%INSTALLER%" >nul 2>&1',
-      'timeout /t 2 /nobreak >nul',
-      'tasklist /FI "IMAGENAME eq %EXE_NAME%" 2>nul | find /i "%EXE_NAME%" >nul',
-      'if errorlevel 1 (',
-      '  if exist "%EXE_PATH%" start "" "%EXE_PATH%"',
-      ')',
-      'del /f /q "%~f0" >nul 2>&1',
+    const helperVbs = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.vbs`);
+    const vbsContent = [
+      'Option Explicit',
+      'On Error Resume Next',
+      'Dim fso, sh, wmi, pid, installer, exePath, exeName, i, procs',
+      'Set fso = CreateObject("Scripting.FileSystemObject")',
+      'Set sh = CreateObject("WScript.Shell")',
+      'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
+      `pid = ${process.pid}`,
+      `installer = "${escapeVbsString(staged.filePath)}"`,
+      `exePath = "${escapeVbsString(exePath)}"`,
+      `exeName = "${escapeVbsString(exeName)}"`,
+      'For i = 1 To 40',
+      '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE ProcessId = " & pid)',
+      '  If Err.Number <> 0 Or procs.Count = 0 Then Exit For',
+      '  WScript.Sleep 500',
+      'Next',
+      'WScript.Sleep 800',
+      'sh.Environment("Process").Remove "ELECTRON_RUN_AS_NODE"',
+      'If fso.FileExists(installer) Then',
+      '  sh.Run Chr(34) & installer & Chr(34) & " /S --updated --force-run", 0, True',
+      '  fso.DeleteFile installer, True',
+      'End If',
+      'WScript.Sleep 2000',
+      'Err.Clear',
+      'Set procs = wmi.ExecQuery("SELECT Name FROM Win32_Process WHERE Name = \'" & Replace(exeName, "\'", "\'\'") & "\'")',
+      'If Err.Number <> 0 Or procs.Count = 0 Then',
+      '  If fso.FileExists(exePath) Then sh.Run Chr(34) & exePath & Chr(34), 1, False',
+      'End If',
+      'fso.DeleteFile WScript.ScriptFullName, True',
     ].join('\r\n');
-    fs.writeFileSync(helperBat, batContent, 'utf-8');
+    fs.writeFileSync(helperVbs, vbsContent, 'utf-8');
 
-    spawn('cmd.exe', ['/c', helperBat], {
+    spawn('wscript.exe', ['//B', '//Nologo', helperVbs], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
     }).unref();
 
-    setTimeout(() => app.quit(), 350);
+    quitPromptlyForUpdate();
     return;
   }
 
@@ -348,7 +359,7 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
     fs.renameSync(staged.filePath, appImagePath);
 
     spawn(appImagePath, [], { detached: true, stdio: 'ignore' }).unref();
-    setTimeout(() => app.quit(), 350);
+    quitPromptlyForUpdate();
   }
 }
 
