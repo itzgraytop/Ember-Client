@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import type { AppUpdateInfo, AutoUpdateStatus } from '../../shared/types';
 import { downloadFileVerified } from '../launch/downloader';
 import { getRunningProfileIds, onActiveLaunchesChanged } from '../launch/gameLauncher';
-import { appendLauncherLog } from '../storage';
+import { appendLauncherLog, getAppPaths, readJsonFile, writeJsonAtomic } from '../storage';
 
 const execFileAsync = promisify(execFile);
 
@@ -244,6 +244,62 @@ function resolveStageDestination(
   return path.join(os.tmpdir(), `ember-update-v${safeVer}-${safeAsset}`);
 }
 
+interface UpdateAttemptRecord {
+  version: string;
+  attempts: number;
+  lastAttemptAt: number;
+}
+
+const ANTI_LOOP_WINDOW_MS = 15 * 60 * 1000;
+const MAX_AUTO_ATTEMPTS_PER_VERSION = 2;
+
+function getAttemptRecordPath(): string {
+  return path.join(getAppPaths().root, 'last-update-attempt.json');
+}
+
+function readUpdateAttemptRecord(): UpdateAttemptRecord | null {
+  try {
+    const rec = readJsonFile<UpdateAttemptRecord | null>(getAttemptRecordPath(), null);
+    if (!rec || typeof rec.version !== 'string') return null;
+    return rec;
+  } catch {
+    return null;
+  }
+}
+
+function recordUpdateAttempt(version: string): void {
+  try {
+    const prev = readUpdateAttemptRecord();
+    const now = Date.now();
+    const sameRecent =
+      prev && prev.version === version && now - prev.lastAttemptAt < ANTI_LOOP_WINDOW_MS;
+    writeJsonAtomic(getAttemptRecordPath(), {
+      version,
+      attempts: sameRecent ? prev.attempts + 1 : 1,
+      lastAttemptAt: now,
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
+function clearUpdateAttemptRecord(): void {
+  try {
+    const p = getAttemptRecordPath();
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch {
+    // non-fatal
+  }
+}
+
+function hasExceededAutoAttempts(version: string): boolean {
+  const rec = readUpdateAttemptRecord();
+  if (!rec) return false;
+  if (rec.version !== version) return false;
+  if (Date.now() - rec.lastAttemptAt >= ANTI_LOOP_WINDOW_MS) return false;
+  return rec.attempts >= MAX_AUTO_ATTEMPTS_PER_VERSION;
+}
+
 function escapeVbsString(value: string): string {
   return value.replace(/"/g, '""');
 }
@@ -255,33 +311,42 @@ function quitPromptlyForUpdate(): void {
 
 /**
  * Applies an already-downloaded staged update silently with ZERO manual input,
- * ZERO visible command-prompt / Windows Terminal windows, and automatically
+ * ZERO visible command-prompt / Windows Terminal windows, waits for ALL Electron
+ * child processes to fully exit before swapping/installing, and automatically
  * restarts Ember Client into the new version.
  */
 function executeSilentInstallAndRestart(staged: StagedUpdate): void {
   appendLauncherLog(
     `Applying silent Ember Client v${staged.version} update (${staged.installKind}) and restarting...`
   );
+  recordUpdateAttempt(staged.version);
 
   if (staged.installKind === 'windows-portable') {
     const portableExe = process.env.PORTABLE_EXECUTABLE_FILE!;
+    const exeName = path.basename(process.execPath);
     const helperVbs = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.vbs`);
     const vbsContent = [
       'Option Explicit',
       'On Error Resume Next',
-      'Dim fso, sh, wmi, pid, staged, target, i, procs',
+      'Dim fso, sh, wmi, staged, target, exeName, i, procs, p',
       'Set fso = CreateObject("Scripting.FileSystemObject")',
       'Set sh = CreateObject("WScript.Shell")',
       'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
-      `pid = ${process.pid}`,
       `staged = "${escapeVbsString(staged.filePath)}"`,
       `target = "${escapeVbsString(portableExe)}"`,
-      'For i = 1 To 40',
-      '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE ProcessId = " & pid)',
+      `exeName = "${escapeVbsString(exeName)}"`,
+      'For i = 1 To 30',
+      '  Err.Clear',
+      '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = \'" & Replace(exeName, "\'", "\'\'") & "\'")',
       '  If Err.Number <> 0 Or procs.Count = 0 Then Exit For',
+      '  If i >= 12 Then',
+      '    For Each p In procs',
+      '      p.Terminate()',
+      '    Next',
+      '  End If',
       '  WScript.Sleep 500',
       'Next',
-      'WScript.Sleep 600',
+      'WScript.Sleep 1200',
       'For i = 1 To 30',
       '  Err.Clear',
       '  If fso.FileExists(target) Then fso.DeleteFile target, True',
@@ -310,30 +375,47 @@ function executeSilentInstallAndRestart(staged: StagedUpdate): void {
   if (staged.installKind === 'windows-installed') {
     const exePath = process.execPath;
     const exeName = path.basename(exePath);
+    const installDir = path.dirname(exePath);
     const helperVbs = path.join(os.tmpdir(), `ember-self-update-${Date.now()}.vbs`);
     const vbsContent = [
       'Option Explicit',
       'On Error Resume Next',
-      'Dim fso, sh, wmi, pid, installer, exePath, exeName, i, procs',
+      'Dim fso, sh, wmi, installer, exePath, exeName, installDir, i, procs, p, rc, cmd',
       'Set fso = CreateObject("Scripting.FileSystemObject")',
       'Set sh = CreateObject("WScript.Shell")',
       'Set wmi = GetObject("winmgmts:\\\\.\\root\\cimv2")',
-      `pid = ${process.pid}`,
       `installer = "${escapeVbsString(staged.filePath)}"`,
       `exePath = "${escapeVbsString(exePath)}"`,
       `exeName = "${escapeVbsString(exeName)}"`,
-      'For i = 1 To 40',
-      '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE ProcessId = " & pid)',
+      `installDir = "${escapeVbsString(installDir)}"`,
+      'For i = 1 To 30',
+      '  Err.Clear',
+      '  Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = \'" & Replace(exeName, "\'", "\'\'") & "\'")',
       '  If Err.Number <> 0 Or procs.Count = 0 Then Exit For',
+      '  If i >= 12 Then',
+      '    For Each p In procs',
+      '      p.Terminate()',
+      '    Next',
+      '  End If',
       '  WScript.Sleep 500',
       'Next',
-      'WScript.Sleep 800',
+      'WScript.Sleep 1500',
       'sh.Environment("Process").Remove "ELECTRON_RUN_AS_NODE"',
       'If fso.FileExists(installer) Then',
-      '  sh.Run Chr(34) & installer & Chr(34) & " /S --updated --force-run", 0, True',
-      '  fso.DeleteFile installer, True',
+      '  cmd = Chr(34) & installer & Chr(34) & " /S /D=" & installDir',
+      '  rc = sh.Run(cmd, 0, True)',
+      '  If rc <> 0 Then',
+      '    WScript.Sleep 2500',
+      '    Set procs = wmi.ExecQuery("SELECT ProcessId FROM Win32_Process WHERE Name = \'" & Replace(exeName, "\'", "\'\'") & "\'")',
+      '    For Each p In procs',
+      '      p.Terminate()',
+      '    Next',
+      '    WScript.Sleep 1500',
+      '    rc = sh.Run(cmd, 0, True)',
+      '  End If',
+      '  If rc = 0 Then fso.DeleteFile installer, True',
       'End If',
-      'WScript.Sleep 2000',
+      'WScript.Sleep 1500',
       'Err.Clear',
       'Set procs = wmi.ExecQuery("SELECT Name FROM Win32_Process WHERE Name = \'" & Replace(exeName, "\'", "\'\'") & "\'")',
       'If Err.Number <> 0 Or procs.Count = 0 Then',
@@ -512,6 +594,7 @@ async function runAutomaticCheckAndStage(silent: boolean): Promise<AppUpdateInfo
   }
 
   if (!info.updateAvailable || !info.latestVersion) {
+    clearUpdateAttemptRecord();
     setStatus({
       phase: 'up-to-date',
       latestVersion: info.latestVersion,
@@ -530,8 +613,18 @@ async function runAutomaticCheckAndStage(silent: boolean): Promise<AppUpdateInfo
   }
 
   const installKind = detectInstallKind();
-  if (installKind === 'dev-or-manual' || !info.assetDownloadUrl || !info.assetName) {
-    // Dev mode or no auto-updatable asset: report availability without interrupting development
+  if (
+    installKind === 'dev-or-manual' ||
+    !info.assetDownloadUrl ||
+    !info.assetName ||
+    (silent && hasExceededAutoAttempts(info.latestVersion))
+  ) {
+    const loopPaused = silent && hasExceededAutoAttempts(info.latestVersion);
+    if (loopPaused) {
+      appendLauncherLog(
+        `Paused automatic retry for v${info.latestVersion} after ${MAX_AUTO_ATTEMPTS_PER_VERSION} attempts to prevent an update loop.`
+      );
+    }
     setStatus({
       phase: 'available-manual',
       latestVersion: info.latestVersion,
@@ -541,7 +634,9 @@ async function runAutomaticCheckAndStage(silent: boolean): Promise<AppUpdateInfo
       releaseUrl: info.releaseUrl,
       assetName: info.assetName,
       assetDownloadUrl: info.assetDownloadUrl,
-      message: `Ember Client v${info.latestVersion} is available on GitHub Releases.`,
+      message: loopPaused
+        ? `Auto-update to v${info.latestVersion} paused after retrying — click Download Release to install manually.`
+        : `Ember Client v${info.latestVersion} is available on GitHub Releases.`,
       error: undefined,
     });
     return info;
@@ -709,6 +804,8 @@ export async function downloadAndInstallAppUpdate(
 
   if (installKind !== 'dev-or-manual') {
     const targetVersion = currentStatus.latestVersion ?? 'latest';
+    const previouslyFailedAuto = hasExceededAutoAttempts(targetVersion);
+    clearUpdateAttemptRecord();
     const destPath = resolveStageDestination(installKind, targetVersion, assetName);
     setStatus({
       phase: 'downloading',
@@ -735,6 +832,18 @@ export async function downloadAndInstallAppUpdate(
         });
       },
     });
+
+    // If silent auto-update previously failed on Windows Setup, launch the installer UI
+    // interactively so Windows shows clear progress/prompts instead of failing silently.
+    if (previouslyFailedAuto && installKind === 'windows-installed') {
+      await shell.openPath(destPath);
+      quitPromptlyForUpdate();
+      return {
+        mode: 'restarting',
+        filePath: destPath,
+        message: 'Launching Ember Client installer...',
+      };
+    }
 
     stagedUpdate = {
       version: targetVersion,
