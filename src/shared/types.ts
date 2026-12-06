@@ -13,6 +13,7 @@ export type NavSection =
   | 'social'
   | 'studio-password'
   | 'studio'
+  | 'models'
   | 'capes'
   | 'settings'
   | 'accounts';
@@ -448,6 +449,8 @@ export interface StoreCosmeticItem {
   height?: number;
   hasTransparency?: boolean;
   sourceZipName?: string;
+  modelId?: string | null;
+  modelName?: string | null;
   javaModels?: CosmeticJavaModelFile[];
   modelTransform?: CosmeticModelTransform;
   createdAt: string;
@@ -488,12 +491,85 @@ export interface CosmeticsStoreState {
   mode: 'local-dev' | 'remote';
   backendUrl: string;
   connected: boolean;
+  liveSyncState?: 'connected' | 'reconnecting' | 'disconnected' | 'local-dev';
   statusMessage: string;
   items: StoreCosmeticItem[];
   inventories: PlayerCosmeticInventory[];
   auditLog: StoreAuditEntry[];
   categories: CosmeticCategoryDef[];
   rarities: CosmeticRarityDef[];
+}
+
+// ---------- Blockbench Model Library (Owner Studio) ----------
+
+export type CosmeticEditionSupport = 'java' | 'unsupported';
+
+export type ModelFormatKind =
+  | 'ember-package'
+  | 'java-entity-model'
+  | 'cape-png'
+  | 'unsupported';
+
+export type ModelCompatibilityStatus = 'compatible' | 'warning' | 'incompatible';
+
+export interface ModelValidationIssue {
+  severity: 'error' | 'warning';
+  code: string;
+  message: string;
+}
+
+export interface BlockbenchModelAsset {
+  id: string;
+  name: string;
+  cosmeticType: CosmeticCategory;
+  supportedEdition: CosmeticEditionSupport;
+  formatKind: ModelFormatKind;
+  formatVersion: string;
+  compatibility: ModelCompatibilityStatus;
+  issues: ModelValidationIssue[];
+  javaModel: CosmeticJavaModelFile | null;
+  textureDataUrl: string | null;
+  textureFileName: string | null;
+  textureWidth?: number;
+  textureHeight?: number;
+  thumbnailDataUrl: string | null;
+  hasBbmodelSource: boolean;
+  bbmodelFileName?: string | null;
+  defaultTransform: CosmeticModelTransform;
+  boneCount: number;
+  cubeCount: number;
+  source: 'blockbench-plugin' | 'package-import' | 'manual-files';
+  sourceFileName?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BlockbenchAppStatus {
+  desktopInstalled: boolean;
+  desktopPath: string | null;
+  pluginFilePath: string;
+  pluginExists: boolean;
+  bridgeRunning: boolean;
+  bridgePort: number;
+  bridgeToken: string;
+}
+
+export interface ManualModelImportInput {
+  name?: string;
+  cosmeticType: CosmeticCategory;
+  javaFileName?: string | null;
+  javaContent?: string | null;
+  textureFileName?: string | null;
+  textureDataUrl?: string | null;
+  thumbnailDataUrl?: string | null;
+  bbmodelFileName?: string | null;
+  bbmodelContent?: string | null;
+  defaultTransform?: CosmeticModelTransform;
+}
+
+export interface ModelDeleteResult {
+  deleted: boolean;
+  blockedByItems?: Array<{ id: string; name: string; published: boolean }>;
 }
 
 // ---------- In-Game Ember Client Config (shared with ember-mod) ----------

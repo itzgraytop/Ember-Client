@@ -55,6 +55,8 @@ export interface CreateStoreItemInput {
   catalogPhotoDataUrl?: string | null;
   previewColor?: string;
   sourceZipName?: string;
+  modelId?: string | null;
+  modelName?: string | null;
   javaModels?: CosmeticJavaModelFile[];
   modelTransform?: CosmeticModelTransform;
 }
@@ -73,6 +75,8 @@ export interface UpdateStoreItemInput {
   catalogPhotoDataUrl?: string | null;
   previewColor?: string;
   sourceZipName?: string;
+  modelId?: string | null;
+  modelName?: string | null;
   javaModels?: CosmeticJavaModelFile[];
   modelTransform?: CosmeticModelTransform;
 }
@@ -659,6 +663,8 @@ export async function createStoreItem(
     height: tex.height,
     hasTransparency: tex.hasTransparency,
     sourceZipName: input.sourceZipName,
+    modelId: input.modelId ?? null,
+    modelName: input.modelName ?? null,
     javaModels: input.javaModels && input.javaModels.length > 0 ? input.javaModels : undefined,
     modelTransform: input.modelTransform,
     createdAt: now,
@@ -752,6 +758,8 @@ export async function updateStoreItem(
         ? validateCatalogPhoto(input.catalogPhotoDataUrl)
         : current.catalogPhotoDataUrl,
     sourceZipName: input.sourceZipName !== undefined ? input.sourceZipName : current.sourceZipName,
+    modelId: input.modelId !== undefined ? input.modelId : current.modelId,
+    modelName: input.modelName !== undefined ? input.modelName : current.modelName,
     javaModels: input.javaModels !== undefined ? input.javaModels : current.javaModels,
     modelTransform:
       input.modelTransform !== undefined ? input.modelTransform : current.modelTransform,

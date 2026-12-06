@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Box,
   Boxes,
   Crown,
   Download,
@@ -12,6 +13,7 @@ import {
   Shield,
   ShoppingBag,
   Sparkles,
+  Tag,
   UserCircle2,
   X,
 } from 'lucide-react';
@@ -45,6 +47,7 @@ import { LockerPage } from './pages/LockerPage';
 import { SocialPage } from './pages/SocialPage';
 import { StudioPasswordPage } from './pages/StudioPasswordPage';
 import { OwnerStudioPage } from './pages/OwnerStudioPage';
+import { BlockbenchModelsPage } from './pages/BlockbenchModelsPage';
 import { CapesPage } from './pages/CapesPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AccountsPage } from './pages/AccountsPage';
@@ -88,7 +91,8 @@ const CLIENT_BEDROCK_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: Rea
 ];
 
 const OWNER_STUDIO_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ReactNode }> = [
-  { id: 'studio', label: 'Cosmetic Shop', icon: <Crown size={16} /> },
+  { id: 'studio', label: 'Cosmetic Shop', icon: <Tag size={16} /> },
+  { id: 'models', label: 'Blockbench Models', icon: <Box size={16} /> },
   { id: 'capes', label: 'Direct Capes', icon: <Shield size={16} /> },
 ];
 
@@ -120,6 +124,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
   const [modsInitialQuery, setModsInitialQuery] = useState<string | undefined>(undefined);
   const [studioUnlocked, setStudioUnlocked] = useState(false);
+  const [pendingShopModelId, setPendingShopModelId] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<AutoUpdateStatus | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
@@ -629,11 +634,12 @@ export default function App() {
               unlocked={studioUnlocked}
               onUnlockSuccess={() => {
                 setStudioUnlocked(true);
-                notify('Owner Studio unlocked — Cosmetic Shop and Direct Capes are now available in the sidebar.');
+                notify('Owner Studio unlocked — Cosmetic Shop, Blockbench Models, and Direct Capes are now available in the sidebar.');
               }}
               onLock={async () => {
                 await window.ember.studio.lock();
                 setStudioUnlocked(false);
+                setPendingShopModelId(null);
                 notify('Owner Studio locked.');
               }}
               onNavigate={setNav}
@@ -641,7 +647,25 @@ export default function App() {
           )}
 
           {nav === 'studio' && showOwnerStudio && (
-            <OwnerStudioPage activeAccount={activeAccount} onNotify={notify} />
+            <OwnerStudioPage
+              activeAccount={activeAccount}
+              onNotify={notify}
+              onNavigate={setNav}
+              initialModelId={pendingShopModelId}
+              onConsumeInitialModel={() => setPendingShopModelId(null)}
+            />
+          )}
+
+          {nav === 'models' && showOwnerStudio && (
+            <BlockbenchModelsPage
+              activeAccount={activeAccount}
+              onNotify={notify}
+              onNavigate={setNav}
+              onUseModelInShop={(modelId) => {
+                setPendingShopModelId(modelId);
+                setNav('studio');
+              }}
+            />
           )}
 
           {nav === 'capes' && showOwnerStudio && (

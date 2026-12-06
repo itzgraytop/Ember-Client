@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Crown, Eye, EyeOff, KeyRound, Lock, Shield, Unlock } from 'lucide-react';
+import { Box, Crown, Eye, EyeOff, KeyRound, Lock, Shield, Unlock } from 'lucide-react';
 import type { NavSection } from '../../shared/types';
 
 interface StudioPasswordPageProps {
@@ -50,7 +50,7 @@ export const StudioPasswordPage: React.FC<StudioPasswordPageProps> = ({
         <div>
           <h1 className="page-title">Studio Password</h1>
           <p className="page-subtitle">
-            Enter the Owner Studio password to unlock the Cosmetic Shop editor and Direct Capes tools.
+            Enter the Owner Studio password to unlock Cosmetic Shop, Blockbench Models, and Direct Capes.
           </p>
         </div>
       </div>
@@ -63,7 +63,7 @@ export const StudioPasswordPage: React.FC<StudioPasswordPageProps> = ({
               <div>
                 <strong style={{ fontSize: 15 }}>Owner Studio Unlocked</strong>
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                  The <strong>Cosmetic Shop</strong> and <strong>Direct Capes</strong> tabs are now active in the sidebar.
+                  <strong>Cosmetic Shop</strong>, <strong>Blockbench Models</strong>, and <strong>Direct Capes</strong> are now active in the sidebar.
                 </div>
               </div>
             </div>
@@ -77,6 +77,13 @@ export const StudioPasswordPage: React.FC<StudioPasswordPageProps> = ({
               onClick={() => onNavigate('studio')}
             >
               <Crown size={15} /> Open Cosmetic Shop
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => onNavigate('models')}
+            >
+              <Box size={15} /> Open Blockbench Models
             </button>
             <button
               type="button"

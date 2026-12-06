@@ -13,6 +13,8 @@ files:
 extraResources:
   - from: assets/branding
     to: assets/branding
+  - from: plugins/blockbench-ember-cosmetics
+    to: plugins/blockbench-ember-cosmetics
 linux:
   target:
     - target: AppImage

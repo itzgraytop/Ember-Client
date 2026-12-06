@@ -5,6 +5,8 @@ import type {
   BedrockChannel,
   BedrockInstallationInfo,
   BedrockProfile,
+  BlockbenchAppStatus,
+  BlockbenchModelAsset,
   CapeAsset,
   CapeAssignment,
   CapeServiceState,
@@ -14,6 +16,7 @@ import type {
   ContentVersion,
   CosmeticCategory,
   CosmeticCategoryDef,
+  CosmeticModelTransform,
   CosmeticRarityDef,
   CosmeticsStoreState,
   CrashAnalysis,
@@ -27,8 +30,10 @@ import type {
   LaunchProgressEvent,
   LoaderSupportStatus,
   LoaderType,
+  ManualModelImportInput,
   MinecraftAccount,
   MinecraftVersionInfo,
+  ModelDeleteResult,
   PlayerCosmeticInventory,
   Profile,
   ProfileFolder,
@@ -216,6 +221,45 @@ export interface EmberBridgeApi {
     pickImportZip: () => Promise<ScannedCosmeticZip | null>;
     onUpdated: (cb: () => void) => () => void;
     onImportsUpdated: (cb: () => void) => () => void;
+  };
+  models: {
+    list: () => Promise<BlockbenchModelAsset[]>;
+    appStatus: () => Promise<BlockbenchAppStatus>;
+    launchBlockbench: (modelId?: string) => Promise<{
+      launched: boolean;
+      openedFile?: string | null;
+      message: string;
+    }>;
+    revealPlugin: () => Promise<string>;
+    toggleBridge: (enabled: boolean) => Promise<BlockbenchAppStatus>;
+    pickAndImportPackage: (replaceModelId?: string) => Promise<BlockbenchModelAsset | null>;
+    importPackageBase64: (
+      fileName: string,
+      base64: string,
+      replaceModelId?: string
+    ) => Promise<BlockbenchModelAsset>;
+    importManualFiles: (
+      input: ManualModelImportInput,
+      replaceModelId?: string
+    ) => Promise<BlockbenchModelAsset>;
+    rename: (id: string, name: string) => Promise<BlockbenchModelAsset>;
+    updateMetadata: (
+      id: string,
+      patch: {
+        name?: string;
+        cosmeticType?: CosmeticCategory;
+        defaultTransform?: CosmeticModelTransform;
+        thumbnailDataUrl?: string | null;
+      }
+    ) => Promise<BlockbenchModelAsset>;
+    delete: (
+      id: string,
+      options?: { forceUnlink?: boolean; actor?: string }
+    ) => Promise<ModelDeleteResult>;
+    syncToLinkedItems: (id: string, actor: string) => Promise<number>;
+    onUpdated: (
+      cb: (evt?: { importedId?: string; importedName?: string; deletedId?: string }) => void
+    ) => () => void;
   };
   launch: {
     start: (profileId: string) => Promise<boolean>;
@@ -447,6 +491,24 @@ const api: EmberBridgeApi = {
     pickImportZip: () => ipcRenderer.invoke('store:pickImportZip'),
     onUpdated: (cb) => subscribe('store:updated', () => cb()),
     onImportsUpdated: (cb) => subscribe('store:importsUpdated', () => cb()),
+  },
+  models: {
+    list: () => ipcRenderer.invoke('models:list'),
+    appStatus: () => ipcRenderer.invoke('models:appStatus'),
+    launchBlockbench: (modelId) => ipcRenderer.invoke('models:launchBlockbench', modelId),
+    revealPlugin: () => ipcRenderer.invoke('models:revealPlugin'),
+    toggleBridge: (enabled) => ipcRenderer.invoke('models:toggleBridge', enabled),
+    pickAndImportPackage: (replaceModelId) =>
+      ipcRenderer.invoke('models:pickAndImportPackage', replaceModelId),
+    importPackageBase64: (fileName, base64, replaceModelId) =>
+      ipcRenderer.invoke('models:importPackageBase64', fileName, base64, replaceModelId),
+    importManualFiles: (input, replaceModelId) =>
+      ipcRenderer.invoke('models:importManualFiles', input, replaceModelId),
+    rename: (id, name) => ipcRenderer.invoke('models:rename', id, name),
+    updateMetadata: (id, patch) => ipcRenderer.invoke('models:updateMetadata', id, patch),
+    delete: (id, options) => ipcRenderer.invoke('models:delete', id, options),
+    syncToLinkedItems: (id, actor) => ipcRenderer.invoke('models:syncToLinkedItems', id, actor),
+    onUpdated: (cb) => subscribe('models:updated', cb),
   },
   launch: {
     start: (profileId) => ipcRenderer.invoke('launch:start', profileId),

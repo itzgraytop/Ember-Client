@@ -107,6 +107,21 @@ import {
   type UpdateStoreItemInput,
 } from './cosmetics/cosmeticsService';
 import {
+  deleteLibraryModel,
+  getBlockbenchAppStatus,
+  importManualFilesToLibrary,
+  importPackageBufferToLibrary,
+  importPackageFileToLibrary,
+  launchBlockbenchDesktop,
+  listLibraryModels,
+  renameLibraryModel,
+  resolveBlockbenchPluginPath,
+  startBlockbenchBridge,
+  stopBlockbenchBridge,
+  syncReplacedModelToLinkedItems,
+  updateLibraryModelMetadata,
+} from './cosmetics/modelLibraryService';
+import {
   getRunningProfileIds,
   launchProfile,
   stopOrCancelLaunch,
@@ -349,12 +364,18 @@ function registerIpcHandlers(): void {
   ipcMain.handle('studio:unlock', (e, password: string) => {
     if (typeof password === 'string' && verifyStudioPassword(password)) {
       studioUnlockedWebContents.add(e.sender.id);
+      startBlockbenchBridge((imported) => {
+        broadcastToAll('models:updated', { importedId: imported.id, importedName: imported.name });
+      });
       return { unlocked: true };
     }
     return { unlocked: false, error: 'Incorrect Studio password.' };
   });
   ipcMain.handle('studio:lock', (e) => {
     studioUnlockedWebContents.delete(e.sender.id);
+    if (studioUnlockedWebContents.size === 0) {
+      stopBlockbenchBridge();
+    }
     return { unlocked: false };
   });
 
@@ -563,11 +584,30 @@ function registerIpcHandlers(): void {
   );
 
   // ---------- Cosmetics Store (Client) & Owner Studio ----------
-  ipcMain.handle('store:getState', () => getStoreState());
+  ipcMain.handle('store:getState', async () => {
+    const st = await getStoreState();
+    const effectiveSync =
+      st.mode === 'local-dev'
+        ? 'local-dev'
+        : !st.connected
+          ? 'disconnected'
+          : sseConnectionState === 'reconnecting'
+            ? 'reconnecting'
+            : 'connected';
+    return { ...st, liveSyncState: effectiveSync };
+  });
   ipcMain.handle('store:syncNow', async () => {
     const st = await getStoreState();
+    const effectiveSync =
+      st.mode === 'local-dev'
+        ? 'local-dev'
+        : !st.connected
+          ? 'disconnected'
+          : sseConnectionState === 'reconnecting'
+            ? 'reconnecting'
+            : 'connected';
     broadcastToAll('store:updated', true);
-    return st;
+    return { ...st, liveSyncState: effectiveSync };
   });
   ipcMain.handle('store:createItem', async (e, input: CreateStoreItemInput, actor: string) => {
     assertStudioCaller(e.sender);
@@ -683,6 +723,145 @@ function registerIpcHandlers(): void {
     const scanned = copyZipIntoImportsFolder(res.filePaths[0]);
     broadcastToAll('store:importsUpdated', true);
     return scanned;
+  });
+
+  // ---------- Blockbench Model Library (Owner Studio) ----------
+  ipcMain.handle('models:list', (e) => {
+    assertStudioCaller(e.sender);
+    return listLibraryModels();
+  });
+  ipcMain.handle('models:appStatus', (e) => {
+    assertStudioCaller(e.sender);
+    return getBlockbenchAppStatus();
+  });
+  ipcMain.handle('models:launchBlockbench', (e, modelId?: string) => {
+    assertStudioCaller(e.sender);
+    return launchBlockbenchDesktop(modelId);
+  });
+  ipcMain.handle('models:revealPlugin', async (e) => {
+    assertStudioCaller(e.sender);
+    const pluginPath = resolveBlockbenchPluginPath();
+    if (fs.existsSync(pluginPath)) {
+      shell.showItemInFolder(pluginPath);
+      return pluginPath;
+    }
+    const dir = path.dirname(pluginPath);
+    if (fs.existsSync(dir)) {
+      await shell.openPath(dir);
+    }
+    return pluginPath;
+  });
+  ipcMain.handle('models:toggleBridge', (e, enabled: boolean) => {
+    assertStudioCaller(e.sender);
+    if (enabled) {
+      return startBlockbenchBridge((imported) => {
+        broadcastToAll('models:updated', { importedId: imported.id, importedName: imported.name });
+      });
+    }
+    stopBlockbenchBridge();
+    return getBlockbenchAppStatus();
+  });
+  ipcMain.handle('models:pickAndImportPackage', async (e, replaceModelId?: string) => {
+    assertStudioCaller(e.sender);
+    const win = BrowserWindow.fromWebContents(e.sender);
+    const res = await dialog.showOpenDialog(win!, {
+      title: replaceModelId
+        ? 'Select Replacement Blockbench Cosmetic Package (.embercosmetic.zip)'
+        : 'Import Blockbench Cosmetic Package (.embercosmetic.zip / .zip)',
+      filters: [
+        { name: 'Ember Cosmetic Package', extensions: ['zip'] },
+        { name: 'All Files', extensions: ['*'] },
+      ],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const imported = importPackageFileToLibrary(res.filePaths[0], 'package-import', replaceModelId);
+    broadcastToAll('models:updated', { importedId: imported.id, importedName: imported.name });
+    return imported;
+  });
+  ipcMain.handle(
+    'models:importPackageBase64',
+    (e, fileName: string, base64: string, replaceModelId?: string) => {
+      assertStudioCaller(e.sender);
+      if (typeof base64 !== 'string' || !base64) {
+        throw new Error('Empty package data.');
+      }
+      const lower = (fileName || '').toLowerCase();
+      if (lower.endsWith('.bbmodel')) {
+        throw new Error(
+          'Raw .bbmodel files cannot be imported directly. Export a validated .embercosmetic.zip package using the Ember Client Blockbench plugin.'
+        );
+      }
+      if (lower.endsWith('.geo.json')) {
+        throw new Error(
+          'Bedrock .geo.json models are not supported. Export a Java EntityModel (.java) + PNG texture using the Ember Client Blockbench plugin.'
+        );
+      }
+      const buf = Buffer.from(base64, 'base64');
+      const imported = importPackageBufferToLibrary(
+        buf,
+        path.basename(fileName || 'package.embercosmetic.zip'),
+        'package-import',
+        replaceModelId
+      );
+      broadcastToAll('models:updated', { importedId: imported.id, importedName: imported.name });
+      return imported;
+    }
+  );
+  ipcMain.handle(
+    'models:importManualFiles',
+    (
+      e,
+      input: import('../shared/types').ManualModelImportInput,
+      replaceModelId?: string
+    ) => {
+      assertStudioCaller(e.sender);
+      const imported = importManualFilesToLibrary(input, replaceModelId);
+      broadcastToAll('models:updated', { importedId: imported.id, importedName: imported.name });
+      return imported;
+    }
+  );
+  ipcMain.handle('models:rename', (e, id: string, nextName: string) => {
+    assertStudioCaller(e.sender);
+    const updated = renameLibraryModel(id, nextName);
+    broadcastToAll('models:updated', { importedId: updated.id });
+    return updated;
+  });
+  ipcMain.handle(
+    'models:updateMetadata',
+    (
+      e,
+      id: string,
+      patch: {
+        name?: string;
+        cosmeticType?: CosmeticCategory;
+        defaultTransform?: import('../shared/types').CosmeticModelTransform;
+        thumbnailDataUrl?: string | null;
+      }
+    ) => {
+      assertStudioCaller(e.sender);
+      const updated = updateLibraryModelMetadata(id, patch);
+      broadcastToAll('models:updated', { importedId: updated.id });
+      return updated;
+    }
+  );
+  ipcMain.handle(
+    'models:delete',
+    async (e, id: string, options?: { forceUnlink?: boolean; actor?: string }) => {
+      assertStudioCaller(e.sender);
+      const res = await deleteLibraryModel(id, options);
+      if (res.deleted) {
+        broadcastToAll('models:updated', { deletedId: id });
+        broadcastToAll('store:updated', true);
+      }
+      return res;
+    }
+  );
+  ipcMain.handle('models:syncToLinkedItems', async (e, id: string, actor: string) => {
+    assertStudioCaller(e.sender);
+    const count = await syncReplacedModelToLinkedItems(id, actor);
+    broadcastToAll('store:updated', true);
+    return count;
   });
 
   // ---------- Game Launching ----------
@@ -854,6 +1033,14 @@ function registerIpcHandlers(): void {
 let sseAbortController: AbortController | null = null;
 let sseReconnectTimer: NodeJS.Timeout | null = null;
 let sseStopped = false;
+let sseConnectionState: 'connected' | 'reconnecting' | 'disconnected' | 'local-dev' = 'local-dev';
+
+function setSseState(next: 'connected' | 'reconnecting' | 'disconnected' | 'local-dev'): void {
+  if (sseConnectionState !== next) {
+    sseConnectionState = next;
+    broadcastToAll('store:updated', true);
+  }
+}
 
 function stopLiveEventStream(): void {
   sseStopped = true;
@@ -884,6 +1071,7 @@ async function connectLiveEventStream(): Promise<void> {
   if (sseStopped) return;
   const backendUrl = getEffectiveBackendUrl();
   if (!backendUrl) {
+    setSseState('local-dev');
     sseReconnectTimer = setTimeout(() => void connectLiveEventStream(), 10000);
     return;
   }
@@ -902,6 +1090,7 @@ async function connectLiveEventStream(): Promise<void> {
     if (!res.ok || !res.body) {
       throw new Error(`SSE HTTP ${res.status}`);
     }
+    setSseState('connected');
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -945,11 +1134,17 @@ async function connectLiveEventStream(): Promise<void> {
     }
   } catch {
     // Reconnect automatically after brief backoff
+    if (!sseStopped && getEffectiveBackendUrl()) {
+      setSseState('reconnecting');
+    }
   } finally {
     if (sseAbortController === controller) {
       sseAbortController = null;
     }
     if (!sseStopped) {
+      if (getEffectiveBackendUrl() && sseConnectionState === 'connected') {
+        setSseState('reconnecting');
+      }
       sseReconnectTimer = setTimeout(() => void connectLiveEventStream(), 5000);
     }
   }
@@ -1081,6 +1276,7 @@ if (!gotSingleInstanceLock) {
   app.on('before-quit', () => {
     stopLiveEventStream();
     stopAutoUpdateManager();
+    stopBlockbenchBridge();
   });
 
   app.on('window-all-closed', () => {
