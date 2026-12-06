@@ -1,0 +1,26 @@
+appId: com.emberclient.studio
+productName: Ember Client Studio
+copyright: Copyright © 2026 Ember Client
+afterPack: scripts/after-pack-icon.cjs
+directories:
+  output: release/portable-studio
+  buildResources: assets/branding
+files:
+  - dist-main/**/*
+  - dist-renderer/**/*
+  - assets/branding/**/*
+  - package.json
+extraResources:
+  - from: assets/branding
+    to: assets/branding
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  icon: assets/branding/icon.ico
+  artifactName: "Ember Client Studio.exe"
+  signAndEditExecutable: false
+portable:
+  requestExecutionLevel: user
+  unpackDirName: EmberClientStudioApp

@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: ember-client-store-service
+    runtime: node
+    rootDir: server/cape-service
+    buildCommand: ""
+    startCommand: node index.mjs
+    envVars:
+      - key: EMBER_CAPE_ADMIN_TOKEN
+        generateValue: true

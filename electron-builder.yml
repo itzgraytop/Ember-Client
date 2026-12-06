@@ -1,0 +1,33 @@
+appId: com.emberclient.launcher
+productName: Ember Client
+copyright: Copyright © 2026 Ember Client
+directories:
+  output: release
+  buildResources: assets/branding
+files:
+  - dist-main/**/*
+  - dist-renderer/**/*
+  - assets/branding/**/*
+  - package.json
+extraResources:
+  - from: assets/branding
+    to: assets/branding
+win:
+  target:
+    - dir
+    - nsis
+    - portable
+  icon: assets/branding/icon.ico
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+mac:
+  icon: assets/branding/icon-512.png
+  category: public.app-category.games
+linux:
+  icon: assets/branding/icon-512.png
+  category: Game

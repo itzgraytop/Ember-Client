@@ -1,0 +1,758 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  CosmeticCategory,
+  CosmeticRarity,
+  CosmeticsStoreState,
+  PlayerCosmeticInventory,
+  StoreAuditEntry,
+  StoreCosmeticItem,
+} from '../../shared/types';
+import {
+  appendLauncherLog,
+  getAppPaths,
+  getEffectiveBackendUrl,
+  getStudioAuthHeaders,
+  readJsonFile,
+  writeJsonAtomic,
+} from '../storage';
+import { validateCapePngBuffer } from '../capes/capeService';
+
+interface LocalStoreDb {
+  items: StoreCosmeticItem[];
+  inventories: PlayerCosmeticInventory[];
+  auditLog: StoreAuditEntry[];
+}
+
+export interface CreateStoreItemInput {
+  name: string;
+  category: CosmeticCategory;
+  description: string;
+  rarity: CosmeticRarity;
+  priceCents: number;
+  published: boolean;
+  featured: boolean;
+  checkoutUrl?: string;
+  textureDataUrl?: string | null;
+  previewColor?: string;
+}
+
+export interface UpdateStoreItemInput {
+  id: string;
+  name?: string;
+  category?: CosmeticCategory;
+  description?: string;
+  rarity?: CosmeticRarity;
+  priceCents?: number;
+  published?: boolean;
+  featured?: boolean;
+  checkoutUrl?: string;
+  textureDataUrl?: string | null;
+  previewColor?: string;
+}
+
+function getCosmeticsDir(): string {
+  const dir = path.join(getAppPaths().root, 'cosmetics');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function getDbPath(): string {
+  return path.join(getCosmeticsDir(), 'store-db.json');
+}
+
+function getRemoteBackendUrl(): string | null {
+  return getEffectiveBackendUrl();
+}
+
+export async function fetchRemoteSyncRevision(): Promise<string | null> {
+  const remoteUrl = getRemoteBackendUrl();
+  if (!remoteUrl) return null;
+  try {
+    const res = await fetch(`${remoteUrl}/api/v1/version`, {
+      headers: { Accept: 'application/json', 'User-Agent': 'EmberClient/0.1.0' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { revision?: string | number };
+    return data.revision !== undefined ? String(data.revision) : null;
+  } catch {
+    return null;
+  }
+}
+
+function validateCheckoutUrl(urlStr?: string): string {
+  const trimmed = (urlStr ?? '').trim();
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Checkout URL must be a valid https:// web address.');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('Checkout URL must use https:// for payment security.');
+  }
+  return parsed.toString();
+}
+
+function loadLocalStoreDb(): LocalStoreDb {
+  const dbPath = getDbPath();
+  if (!fs.existsSync(dbPath)) {
+    const now = new Date().toISOString();
+    const starter: LocalStoreDb = {
+      items: [
+        {
+          id: 'starter-ember-badge',
+          name: 'Ember Pioneer Badge',
+          category: 'badge',
+          description: 'Complimentary Ember Client nameplate emblem for early players.',
+          rarity: 'rare',
+          priceCents: 0,
+          currency: 'USD',
+          published: true,
+          featured: true,
+          checkoutUrl: '',
+          textureDataUrl: null,
+          previewColor: '#dc2626',
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'starter-crimson-wings',
+          name: 'Ashen Flame Wings',
+          category: 'wings',
+          description: 'Dark obsidian wings tipped with restrained crimson ember accents.',
+          rarity: 'legendary',
+          priceCents: 699,
+          currency: 'USD',
+          published: true,
+          featured: true,
+          checkoutUrl: '',
+          textureDataUrl: null,
+          previewColor: '#b91c1c',
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'starter-ember-aura',
+          name: 'Cinder Trail Aura',
+          category: 'aura',
+          description: 'Subtle floating ember sparks around your player in Ember-enabled profiles.',
+          rarity: 'epic',
+          priceCents: 499,
+          currency: 'USD',
+          published: true,
+          featured: false,
+          checkoutUrl: '',
+          textureDataUrl: null,
+          previewColor: '#ea580c',
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      inventories: [],
+      auditLog: [],
+    };
+    writeJsonAtomic(dbPath, starter);
+    return starter;
+  }
+
+  return readJsonFile<LocalStoreDb>(dbPath, {
+    items: [],
+    inventories: [],
+    auditLog: [],
+  });
+}
+
+function saveLocalStoreDb(db: LocalStoreDb): void {
+  writeJsonAtomic(getDbPath(), db);
+}
+
+function getOrCreateInventory(
+  db: LocalStoreDb,
+  uuid: string,
+  username: string
+): PlayerCosmeticInventory {
+  const normalized = uuid.replace(/-/g, '').toLowerCase();
+  let inv = db.inventories.find((i) => i.uuid === normalized);
+  if (!inv) {
+    inv = {
+      uuid: normalized,
+      username,
+      ownedItemIds: [],
+      equipped: {},
+      optedIn: true,
+      updatedAt: new Date().toISOString(),
+    };
+    db.inventories.unshift(inv);
+  } else if (username) {
+    inv.username = username;
+  }
+  return inv;
+}
+
+export async function getStoreState(): Promise<CosmeticsStoreState> {
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    try {
+      const res = await fetch(`${remoteUrl}/api/v1/store/state`, {
+        headers: { Accept: 'application/json', 'User-Agent': 'EmberClient/0.1.0' },
+      });
+      if (res.ok) {
+        const data = (await res.json()) as LocalStoreDb;
+        return {
+          mode: 'remote',
+          backendUrl: remoteUrl,
+          connected: true,
+          statusMessage: `Connected to Ember Store Backend at ${remoteUrl}.`,
+          items: data.items ?? [],
+          inventories: data.inventories ?? [],
+          auditLog: data.auditLog ?? [],
+        };
+      }
+      return {
+        mode: 'remote',
+        backendUrl: remoteUrl,
+        connected: false,
+        statusMessage: `Configured store backend returned HTTP ${res.status}. Showing local catalog.`,
+        ...loadLocalStoreDb(),
+      };
+    } catch (err) {
+      return {
+        mode: 'remote',
+        backendUrl: remoteUrl,
+        connected: false,
+        statusMessage: `Store backend unreachable (${err instanceof Error ? err.message : 'offline'}). Showing local catalog.`,
+        ...loadLocalStoreDb(),
+      };
+    }
+  }
+
+  return {
+    mode: 'local-dev',
+    backendUrl: '',
+    connected: false,
+    statusMessage:
+      'Local Store Mode — items published in Ember Client Studio appear immediately in Ember Client on this PC. Configure an HTTPS backend URL in Settings and real checkout links (Stripe/Tebex/Ko-fi) to sell to other players online.',
+    ...loadLocalStoreDb(),
+  };
+}
+
+function validateAndPersistTexture(
+  itemId: string,
+  category: CosmeticCategory,
+  textureDataUrl?: string | null
+): {
+  textureDataUrl: string | null;
+  width?: number;
+  height?: number;
+  hasTransparency?: boolean;
+} {
+  if (!textureDataUrl) {
+    return { textureDataUrl: null };
+  }
+
+  if (category === 'cape') {
+    const rawB64 = textureDataUrl.replace(/^data:image\/png;base64,/, '');
+    const buffer = Buffer.from(rawB64, 'base64');
+    const validation = validateCapePngBuffer(buffer);
+    if (!validation.valid) {
+      throw new Error(validation.error || 'Invalid cape PNG texture.');
+    }
+    fs.writeFileSync(path.join(getCosmeticsDir(), `${itemId}.png`), buffer);
+    return {
+      textureDataUrl: `data:image/png;base64,${rawB64}`,
+      width: validation.width,
+      height: validation.height,
+      hasTransparency: validation.hasTransparency,
+    };
+  }
+
+  // Non-cape cosmetic preview image (PNG/JPEG/WebP up to 2 MB)
+  const match = textureDataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
+  if (!match) {
+    throw new Error('Cosmetic preview artwork must be a PNG, JPG, or WebP image.');
+  }
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length > 2 * 1024 * 1024) {
+    throw new Error('Cosmetic image exceeds 2 MB limit.');
+  }
+  return { textureDataUrl };
+}
+
+export async function createStoreItem(
+  input: CreateStoreItemInput,
+  actor: string
+): Promise<StoreCosmeticItem> {
+  const name = input.name.trim();
+  if (!name) throw new Error('Item name is required.');
+  if (input.category === 'cape' && !input.textureDataUrl) {
+    throw new Error('Capes require a validated 2:1 PNG texture (e.g. 64×32 or 128×64).');
+  }
+
+  const priceCents = Math.max(0, Math.round(Number(input.priceCents) || 0));
+  const checkoutUrl = validateCheckoutUrl(input.checkoutUrl);
+  const id = crypto.randomUUID();
+  const tex = validateAndPersistTexture(id, input.category, input.textureDataUrl);
+
+  const now = new Date().toISOString();
+  const item: StoreCosmeticItem = {
+    id,
+    name,
+    category: input.category,
+    description: (input.description ?? '').trim() || 'Original Ember Client cosmetic.',
+    rarity: input.rarity,
+    priceCents,
+    currency: 'USD',
+    published: Boolean(input.published),
+    featured: Boolean(input.featured),
+    checkoutUrl,
+    textureDataUrl: tex.textureDataUrl,
+    previewColor: input.previewColor || '#dc2626',
+    width: tex.width,
+    height: tex.height,
+    hasTransparency: tex.hasTransparency,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+      body: JSON.stringify({ item, actor }),
+    });
+    if (!res.ok) throw new Error(`Remote store rejected item creation (HTTP ${res.status}). Check your Studio Admin Token in Settings.`);
+    return (await res.json()) as StoreCosmeticItem;
+  }
+
+  const db = loadLocalStoreDb();
+  db.items.unshift(item);
+  db.auditLog.unshift({
+    id: crypto.randomUUID(),
+    action: 'create_item',
+    itemId: item.id,
+    itemName: item.name,
+    actor,
+    mode: 'local-dev',
+    details: `Created ${item.category} "${item.name}" (${priceCents === 0 ? 'Free' : `$${(priceCents / 100).toFixed(2)}`}) • ${item.published ? 'Published' : 'Draft'}`,
+    timestamp: now,
+  });
+  saveLocalStoreDb(db);
+  appendLauncherLog(`Studio created ${item.category} "${item.name}"`);
+  return item;
+}
+
+export async function updateStoreItem(
+  input: UpdateStoreItemInput,
+  actor: string
+): Promise<StoreCosmeticItem> {
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/items/${encodeURIComponent(input.id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+      body: JSON.stringify({ patch: input, actor }),
+    });
+    if (!res.ok) throw new Error(`Remote store update failed (HTTP ${res.status}). Check your Studio Admin Token in Settings.`);
+    return (await res.json()) as StoreCosmeticItem;
+  }
+
+  const db = loadLocalStoreDb();
+  const idx = db.items.findIndex((i) => i.id === input.id);
+  if (idx < 0) throw new Error('Cosmetic item not found.');
+
+  const current = db.items[idx];
+  const nextCategory = input.category ?? current.category;
+  const nextCheckout =
+    input.checkoutUrl !== undefined ? validateCheckoutUrl(input.checkoutUrl) : current.checkoutUrl;
+
+  let texInfo = {
+    textureDataUrl: current.textureDataUrl,
+    width: current.width,
+    height: current.height,
+    hasTransparency: current.hasTransparency,
+  };
+  if (input.textureDataUrl !== undefined && input.textureDataUrl !== current.textureDataUrl) {
+    const validated = validateAndPersistTexture(current.id, nextCategory, input.textureDataUrl);
+    texInfo = {
+      textureDataUrl: validated.textureDataUrl,
+      width: validated.width,
+      height: validated.height,
+      hasTransparency: validated.hasTransparency,
+    };
+  }
+
+  const updated: StoreCosmeticItem = {
+    ...current,
+    name: input.name !== undefined ? input.name.trim() || current.name : current.name,
+    category: nextCategory,
+    description: input.description !== undefined ? input.description.trim() : current.description,
+    rarity: input.rarity ?? current.rarity,
+    priceCents:
+      input.priceCents !== undefined
+        ? Math.max(0, Math.round(Number(input.priceCents) || 0))
+        : current.priceCents,
+    published: input.published !== undefined ? input.published : current.published,
+    featured: input.featured !== undefined ? input.featured : current.featured,
+    checkoutUrl: nextCheckout,
+    previewColor: input.previewColor ?? current.previewColor,
+    ...texInfo,
+    updatedAt: new Date().toISOString(),
+  };
+
+  db.items[idx] = updated;
+  db.auditLog.unshift({
+    id: crypto.randomUUID(),
+    action: 'update_item',
+    itemId: updated.id,
+    itemName: updated.name,
+    actor,
+    mode: 'local-dev',
+    details: `Updated "${updated.name}" (${updated.published ? 'Published' : 'Hidden'}, ${updated.priceCents === 0 ? 'Free' : `$${(updated.priceCents / 100).toFixed(2)}`})`,
+    timestamp: updated.updatedAt,
+  });
+  saveLocalStoreDb(db);
+  return updated;
+}
+
+export async function deleteStoreItem(itemId: string, actor: string): Promise<void> {
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/items/${encodeURIComponent(itemId)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+      body: JSON.stringify({ actor }),
+    });
+    if (!res.ok) throw new Error(`Remote delete failed (HTTP ${res.status}). Check your Studio Admin Token in Settings.`);
+    return;
+  }
+
+  const db = loadLocalStoreDb();
+  const target = db.items.find((i) => i.id === itemId);
+  db.items = db.items.filter((i) => i.id !== itemId);
+  for (const inv of db.inventories) {
+    inv.ownedItemIds = inv.ownedItemIds.filter((id) => id !== itemId);
+    for (const key of Object.keys(inv.equipped) as CosmeticCategory[]) {
+      if (inv.equipped[key] === itemId) inv.equipped[key] = null;
+    }
+  }
+  db.auditLog.unshift({
+    id: crypto.randomUUID(),
+    action: 'delete_item',
+    itemId,
+    itemName: target?.name,
+    actor,
+    mode: 'local-dev',
+    details: `Deleted store item "${target?.name ?? itemId}".`,
+    timestamp: new Date().toISOString(),
+  });
+  saveLocalStoreDb(db);
+
+  const pngPath = path.join(getCosmeticsDir(), `${itemId}.png`);
+  if (fs.existsSync(pngPath)) fs.unlinkSync(pngPath);
+}
+
+export async function grantItemToPlayer(params: {
+  uuid: string;
+  username: string;
+  itemId: string;
+  actor: string;
+}): Promise<PlayerCosmeticInventory> {
+  const normalizedUuid = params.uuid.replace(/-/g, '').toLowerCase();
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/grant`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+      body: JSON.stringify({ ...params, uuid: normalizedUuid }),
+    });
+    if (!res.ok) throw new Error(`Remote grant failed (HTTP ${res.status}).`);
+    return (await res.json()) as PlayerCosmeticInventory;
+  }
+
+  const db = loadLocalStoreDb();
+  const item = db.items.find((i) => i.id === params.itemId);
+  if (!item) throw new Error('Selected cosmetic does not exist.');
+
+  const inv = getOrCreateInventory(db, normalizedUuid, params.username);
+  if (!inv.ownedItemIds.includes(item.id)) {
+    inv.ownedItemIds.push(item.id);
+  }
+  inv.updatedAt = new Date().toISOString();
+
+  db.auditLog.unshift({
+    id: crypto.randomUUID(),
+    action: 'grant_item',
+    itemId: item.id,
+    itemName: item.name,
+    targetUuid: normalizedUuid,
+    targetUsername: params.username,
+    actor: params.actor,
+    mode: 'local-dev',
+    details: `Granted "${item.name}" (${item.category}) to ${params.username}.`,
+    timestamp: inv.updatedAt,
+  });
+  saveLocalStoreDb(db);
+  return inv;
+}
+
+export async function revokeItemFromPlayer(params: {
+  uuid: string;
+  username: string;
+  itemId: string;
+  actor: string;
+}): Promise<PlayerCosmeticInventory> {
+  const normalizedUuid = params.uuid.replace(/-/g, '').toLowerCase();
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/revoke`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getStudioAuthHeaders() },
+      body: JSON.stringify({ ...params, uuid: normalizedUuid }),
+    });
+    if (!res.ok) throw new Error(`Remote revoke failed (HTTP ${res.status}).`);
+    return (await res.json()) as PlayerCosmeticInventory;
+  }
+
+  const db = loadLocalStoreDb();
+  const item = db.items.find((i) => i.id === params.itemId);
+  const inv = getOrCreateInventory(db, normalizedUuid, params.username);
+
+  inv.ownedItemIds = inv.ownedItemIds.filter((id) => id !== params.itemId);
+  for (const key of Object.keys(inv.equipped) as CosmeticCategory[]) {
+    if (inv.equipped[key] === params.itemId) inv.equipped[key] = null;
+  }
+  inv.updatedAt = new Date().toISOString();
+
+  db.auditLog.unshift({
+    id: crypto.randomUUID(),
+    action: 'revoke_item',
+    itemId: params.itemId,
+    itemName: item?.name,
+    targetUuid: normalizedUuid,
+    targetUsername: params.username,
+    actor: params.actor,
+    mode: 'local-dev',
+    details: `Revoked "${item?.name ?? params.itemId}" from ${params.username}.`,
+    timestamp: inv.updatedAt,
+  });
+  saveLocalStoreDb(db);
+  return inv;
+}
+
+export async function purchaseOrClaimStoreItem(params: {
+  uuid: string;
+  username: string;
+  itemId: string;
+  allowLocalDevUnlock?: boolean;
+}): Promise<{
+  status: 'unlocked' | 'checkout-required';
+  checkoutUrl?: string;
+  inventory?: PlayerCosmeticInventory;
+  message: string;
+}> {
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uuid: params.uuid.replace(/-/g, '').toLowerCase(),
+        username: params.username,
+        itemId: params.itemId,
+      }),
+    });
+    const data = (await res.json()) as {
+      status?: 'unlocked' | 'checkout-required';
+      checkoutUrl?: string;
+      inventory?: PlayerCosmeticInventory;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.status) {
+      throw new Error(data.error || `Store request failed (HTTP ${res.status}).`);
+    }
+    return {
+      status: data.status,
+      checkoutUrl: data.checkoutUrl,
+      inventory: data.inventory,
+      message: data.message || 'Done.',
+    };
+  }
+
+  const db = loadLocalStoreDb();
+  const item = db.items.find((i) => i.id === params.itemId && i.published);
+  if (!item) throw new Error('This cosmetic is no longer available in the store.');
+
+  // Free item -> unlock immediately
+  if (item.priceCents === 0) {
+    const inv = getOrCreateInventory(db, params.uuid, params.username);
+    if (!inv.ownedItemIds.includes(item.id)) {
+      inv.ownedItemIds.push(item.id);
+    }
+    inv.updatedAt = new Date().toISOString();
+    db.auditLog.unshift({
+      id: crypto.randomUUID(),
+      action: 'claim_free',
+      itemId: item.id,
+      itemName: item.name,
+      targetUuid: inv.uuid,
+      targetUsername: params.username,
+      actor: params.username,
+      mode: 'local-dev',
+      details: `${params.username} claimed free cosmetic "${item.name}".`,
+      timestamp: inv.updatedAt,
+    });
+    saveLocalStoreDb(db);
+    return {
+      status: 'unlocked',
+      inventory: inv,
+      message: `Claimed "${item.name}"! You can now equip it in My Locker.`,
+    };
+  }
+
+  // Paid item with real configured checkout URL -> direct user to external checkout
+  if (item.checkoutUrl) {
+    return {
+      status: 'checkout-required',
+      checkoutUrl: item.checkoutUrl,
+      message: `Opening official checkout for "${item.name}". Once purchase completes, the store owner/backend grants it to your account.`,
+    };
+  }
+
+  // Paid item in Local Development Mode with no payment processor yet
+  if (params.allowLocalDevUnlock && !getRemoteBackendUrl()) {
+    const inv = getOrCreateInventory(db, params.uuid, params.username);
+    if (!inv.ownedItemIds.includes(item.id)) {
+      inv.ownedItemIds.push(item.id);
+    }
+    inv.updatedAt = new Date().toISOString();
+    db.auditLog.unshift({
+      id: crypto.randomUUID(),
+      action: 'dev_test_purchase',
+      itemId: item.id,
+      itemName: item.name,
+      targetUuid: inv.uuid,
+      targetUsername: params.username,
+      actor: params.username,
+      mode: 'local-dev',
+      details: `Local Dev Preview unlock of "${item.name}" ($${(item.priceCents / 100).toFixed(2)} — no real charge).`,
+      timestamp: inv.updatedAt,
+    });
+    saveLocalStoreDb(db);
+    return {
+      status: 'unlocked',
+      inventory: inv,
+      message: `Unlocked "${item.name}" in Local Dev Preview mode (no real payment processed).`,
+    };
+  }
+
+  throw new Error(
+    `No payment checkout URL is configured for "${item.name}" yet. Add a Stripe, Tebex, or Ko-fi checkout link in Ember Client Studio.`
+  );
+}
+
+export async function equipCosmeticItem(params: {
+  uuid: string;
+  username: string;
+  category: CosmeticCategory;
+  itemId: string | null;
+}): Promise<PlayerCosmeticInventory> {
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/equip`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uuid: params.uuid.replace(/-/g, '').toLowerCase(),
+        username: params.username,
+        category: params.category,
+        itemId: params.itemId,
+      }),
+    });
+    if (!res.ok) throw new Error(`Remote equip failed (HTTP ${res.status}).`);
+    return (await res.json()) as PlayerCosmeticInventory;
+  }
+
+  const db = loadLocalStoreDb();
+  const inv = getOrCreateInventory(db, params.uuid, params.username);
+
+  if (params.itemId !== null) {
+    if (!inv.ownedItemIds.includes(params.itemId)) {
+      throw new Error('You must own this cosmetic before equipping it.');
+    }
+    const item = db.items.find((i) => i.id === params.itemId);
+    if (!item || item.category !== params.category) {
+      throw new Error('Cosmetic item does not match this slot.');
+    }
+  }
+
+  inv.equipped[params.category] = params.itemId;
+  inv.updatedAt = new Date().toISOString();
+  saveLocalStoreDb(db);
+  return inv;
+}
+
+export async function setCosmeticsOptIn(params: {
+  uuid: string;
+  username: string;
+  optedIn: boolean;
+}): Promise<PlayerCosmeticInventory> {
+  const remoteUrl = getRemoteBackendUrl();
+  if (remoteUrl) {
+    const res = await fetch(`${remoteUrl}/api/v1/store/opt`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        uuid: params.uuid.replace(/-/g, '').toLowerCase(),
+        username: params.username,
+        optedIn: params.optedIn,
+      }),
+    });
+    if (!res.ok) throw new Error(`Remote opt-in update failed (HTTP ${res.status}).`);
+    return (await res.json()) as PlayerCosmeticInventory;
+  }
+
+  const db = loadLocalStoreDb();
+  const inv = getOrCreateInventory(db, params.uuid, params.username);
+  inv.optedIn = params.optedIn;
+  if (!params.optedIn) {
+    inv.equipped = {};
+  }
+  inv.updatedAt = new Date().toISOString();
+  saveLocalStoreDb(db);
+  return inv;
+}
+
+/**
+ * Returns equipped Store Cape files so gameLauncher can mirror them alongside direct cape assignments.
+ */
+export function getEquippedStoreCapesForMirror(): Array<{
+  uuid: string;
+  capeFile: string;
+  capeName: string;
+  srcPngPath: string;
+}> {
+  const db = loadLocalStoreDb();
+  const results: Array<{ uuid: string; capeFile: string; capeName: string; srcPngPath: string }> = [];
+  for (const inv of db.inventories) {
+    if (!inv.optedIn) continue;
+    const equippedCapeId = inv.equipped.cape;
+    if (!equippedCapeId || !inv.ownedItemIds.includes(equippedCapeId)) continue;
+    const item = db.items.find((i) => i.id === equippedCapeId && i.category === 'cape');
+    if (!item) continue;
+    const srcPngPath = path.join(getCosmeticsDir(), `${item.id}.png`);
+    if (fs.existsSync(srcPngPath)) {
+      results.push({
+        uuid: inv.uuid,
+        capeFile: `store-${item.id}.png`,
+        capeName: item.name,
+        srcPngPath,
+      });
+    }
+  }
+  return results;
+}

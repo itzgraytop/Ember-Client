@@ -1,0 +1,26 @@
+appId: com.emberclient.launcher
+productName: Ember Client
+copyright: Copyright © 2026 Ember Client
+afterPack: scripts/after-pack-icon.cjs
+directories:
+  output: release/portable-client
+  buildResources: assets/branding
+files:
+  - dist-main/**/*
+  - dist-renderer/**/*
+  - assets/branding/**/*
+  - package.json
+extraResources:
+  - from: assets/branding
+    to: assets/branding
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  icon: assets/branding/icon.ico
+  artifactName: "Ember Client.exe"
+  signAndEditExecutable: false
+portable:
+  requestExecutionLevel: user
+  unpackDirName: EmberClientApp

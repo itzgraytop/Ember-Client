@@ -1,0 +1,370 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  BedrockChannel,
+  BedrockInstallationInfo,
+  BedrockProfile,
+  CapeAsset,
+  CapeAssignment,
+  CapeServiceState,
+  ContentProviderId,
+  ContentSearchParams,
+  ContentSearchResult,
+  ContentVersion,
+  CosmeticCategory,
+  CosmeticsStoreState,
+  CrashAnalysis,
+  DeviceCodePrompt,
+  DownloadProgressEvent,
+  EmberClientConfig,
+  GameLogEvent,
+  InstallReviewPlan,
+  JavaRuntimeInfo,
+  LauncherSettings,
+  LaunchProgressEvent,
+  LoaderSupportStatus,
+  LoaderType,
+  MinecraftAccount,
+  MinecraftVersionInfo,
+  PlayerCosmeticInventory,
+  Profile,
+  ProfileFolder,
+  ProviderStatus,
+  StoreCosmeticItem,
+  SystemInfo,
+} from '../shared/types';
+import type { CreateProfileInput, UpdateProfileInput } from '../main/profiles/profileManager';
+import type {
+  CreateStoreItemInput,
+  UpdateStoreItemInput,
+} from '../main/cosmetics/cosmeticsService';
+
+export interface EmberBridgeApi {
+  window: {
+    minimize: () => Promise<void>;
+    toggleMaximize: () => Promise<boolean>;
+    close: () => Promise<void>;
+    isMaximized: () => Promise<boolean>;
+    onMaximizedChange: (cb: (maximized: boolean) => void) => () => void;
+  };
+  system: {
+    info: () => Promise<SystemInfo>;
+    logoDataUrl: () => Promise<string | null>;
+    openExternal: (url: string) => Promise<void>;
+    openPath: (targetPath: string) => Promise<void>;
+  };
+  settings: {
+    get: () => Promise<LauncherSettings>;
+    save: (settings: LauncherSettings) => Promise<LauncherSettings>;
+    curseforgeStatus: () => Promise<{ configured: boolean }>;
+    setCurseForgeKey: (apiKey: string) => Promise<{ configured: boolean }>;
+    studioTokenStatus: () => Promise<{ configured: boolean }>;
+    setStudioAdminToken: (token: string) => Promise<{ configured: boolean }>;
+  };
+  accounts: {
+    list: () => Promise<MinecraftAccount[]>;
+    signInBrowser: () => Promise<MinecraftAccount>;
+    startDeviceCode: () => Promise<DeviceCodePrompt>;
+    completeDeviceCode: () => Promise<MinecraftAccount>;
+    cancelDeviceCode: () => Promise<boolean>;
+    setActive: (id: string) => Promise<MinecraftAccount[]>;
+    remove: (id: string) => Promise<MinecraftAccount[]>;
+    getSkin: (
+      uuidOrUsername: string,
+      knownSkinUrl?: string
+    ) => Promise<{ uuid: string; username?: string; dataUrl: string; slim: boolean } | null>;
+  };
+  java: {
+    discover: () => Promise<JavaRuntimeInfo[]>;
+    installManaged: (major: number) => Promise<JavaRuntimeInfo>;
+    pickExecutable: () => Promise<JavaRuntimeInfo | null>;
+  };
+  versions: {
+    listMinecraft: () => Promise<MinecraftVersionInfo[]>;
+    loaderSupport: (mcVersion: string) => Promise<LoaderSupportStatus[]>;
+  };
+  folders: {
+    list: () => Promise<ProfileFolder[]>;
+    create: (name: string, color?: string) => Promise<ProfileFolder>;
+    rename: (id: string, name: string, color?: string) => Promise<ProfileFolder[]>;
+    delete: (id: string) => Promise<{ folders: ProfileFolder[]; profiles: Profile[] }>;
+  };
+  profiles: {
+    list: () => Promise<Profile[]>;
+    create: (input: CreateProfileInput) => Promise<Profile>;
+    update: (input: UpdateProfileInput) => Promise<Profile>;
+    duplicate: (id: string) => Promise<Profile>;
+    delete: (id: string, deleteFiles?: boolean) => Promise<Profile[]>;
+    reorder: (orderedIds: string[]) => Promise<Profile[]>;
+    toggleContent: (profileId: string, itemId: string) => Promise<Profile>;
+    removeContent: (profileId: string, itemId: string) => Promise<Profile>;
+    checkUpdates: (profileId: string) => Promise<Profile>;
+    updateContentItem: (profileId: string, itemId: string) => Promise<Profile>;
+    backup: (profileId: string, askLocation?: boolean) => Promise<string | null>;
+    pickImportArchive: () => Promise<Profile | null>;
+    importInstanceFolder: (
+      name: string,
+      mcVersion: string,
+      loader: LoaderType,
+      loaderVersion: string | null
+    ) => Promise<Profile | null>;
+    pickImageDataUrl: (title: string) => Promise<string | null>;
+  };
+  emberConfig: {
+    get: (profileId: string) => Promise<EmberClientConfig>;
+    save: (profileId: string, config: EmberClientConfig) => Promise<EmberClientConfig>;
+  };
+  catalog: {
+    providerStatuses: () => Promise<ProviderStatus[]>;
+    search: (params: ContentSearchParams) => Promise<{
+      results: ContentSearchResult[];
+      total: number;
+      warnings: string[];
+    }>;
+    versions: (
+      provider: ContentProviderId,
+      projectId: string,
+      gameVersion?: string,
+      loader?: LoaderType
+    ) => Promise<ContentVersion[]>;
+    reviewInstall: (
+      profileId: string,
+      target: ContentSearchResult,
+      selectedVersion?: ContentVersion
+    ) => Promise<InstallReviewPlan>;
+    install: (
+      plan: InstallReviewPlan
+    ) => Promise<{ taskId: string; profile: Profile; backupPath?: string }>;
+    cancelDownload: (taskId: string) => Promise<boolean>;
+    onDownloadProgress: (cb: (event: DownloadProgressEvent) => void) => () => void;
+  };
+  capes: {
+    getState: () => Promise<CapeServiceState>;
+    upload: (name: string, base64Png: string, actor: string) => Promise<CapeAsset>;
+    delete: (capeId: string, actor: string) => Promise<void>;
+    lookupPlayer: (query: string) => Promise<{ uuid: string; formattedUuid: string; username: string }>;
+    assign: (params: {
+      uuid: string;
+      username: string;
+      capeId: string | null;
+      actor: string;
+    }) => Promise<CapeAssignment>;
+    setOptIn: (params: {
+      uuid: string;
+      username: string;
+      optedIn: boolean;
+      actor: string;
+    }) => Promise<CapeAssignment>;
+  };
+  store: {
+    getState: () => Promise<CosmeticsStoreState>;
+    syncNow: () => Promise<CosmeticsStoreState>;
+    createItem: (input: CreateStoreItemInput, actor: string) => Promise<StoreCosmeticItem>;
+    updateItem: (input: UpdateStoreItemInput, actor: string) => Promise<StoreCosmeticItem>;
+    deleteItem: (itemId: string, actor: string) => Promise<void>;
+    grantItem: (params: {
+      uuid: string;
+      username: string;
+      itemId: string;
+      actor: string;
+    }) => Promise<PlayerCosmeticInventory>;
+    revokeItem: (params: {
+      uuid: string;
+      username: string;
+      itemId: string;
+      actor: string;
+    }) => Promise<PlayerCosmeticInventory>;
+    purchaseOrClaim: (params: {
+      uuid: string;
+      username: string;
+      itemId: string;
+      allowLocalDevUnlock?: boolean;
+    }) => Promise<{
+      status: 'unlocked' | 'checkout-required';
+      checkoutUrl?: string;
+      inventory?: PlayerCosmeticInventory;
+      message: string;
+    }>;
+    equip: (params: {
+      uuid: string;
+      username: string;
+      category: CosmeticCategory;
+      itemId: string | null;
+    }) => Promise<PlayerCosmeticInventory>;
+    setOptIn: (params: {
+      uuid: string;
+      username: string;
+      optedIn: boolean;
+    }) => Promise<PlayerCosmeticInventory>;
+    onUpdated: (cb: () => void) => () => void;
+  };
+  launch: {
+    start: (profileId: string) => Promise<boolean>;
+    stop: (profileId: string) => Promise<boolean>;
+    running: () => Promise<string[]>;
+    onProgress: (cb: (event: LaunchProgressEvent) => void) => () => void;
+    onLog: (cb: (event: GameLogEvent) => void) => () => void;
+    onCrash: (cb: (analysis: CrashAnalysis) => void) => () => void;
+  };
+  studio: {
+    status: () => Promise<{ unlocked: boolean }>;
+    unlock: (password: string) => Promise<{ unlocked: boolean; error?: string }>;
+    lock: () => Promise<{ unlocked: boolean }>;
+  };
+  bedrock: {
+    detect: () => Promise<BedrockInstallationInfo>;
+    listProfiles: () => Promise<BedrockProfile[]>;
+    createProfile: (input: {
+      name: string;
+      description?: string;
+      channel: BedrockChannel;
+      favorite?: boolean;
+      serverName?: string;
+      serverHost?: string;
+      serverPort?: number;
+    }) => Promise<BedrockProfile>;
+    deleteProfile: (id: string) => Promise<BedrockProfile[]>;
+    launch: (profileId: string) => Promise<string>;
+    openStore: () => Promise<void>;
+    importAddon: () => Promise<string | null>;
+    backupWorld: (worldPath: string, worldName: string) => Promise<string | null>;
+  };
+}
+
+function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, payload: T) => cb(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+const api: EmberBridgeApi = {
+  window: {
+    minimize: () => ipcRenderer.invoke('window:minimize'),
+    toggleMaximize: () => ipcRenderer.invoke('window:toggleMaximize'),
+    close: () => ipcRenderer.invoke('window:close'),
+    isMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+    onMaximizedChange: (cb) => subscribe('window:maximized', cb),
+  },
+  system: {
+    info: () => ipcRenderer.invoke('system:info'),
+    logoDataUrl: () => ipcRenderer.invoke('branding:logoDataUrl'),
+    openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
+    openPath: (targetPath) => ipcRenderer.invoke('shell:openPath', targetPath),
+  },
+  settings: {
+    get: () => ipcRenderer.invoke('settings:get'),
+    save: (settings) => ipcRenderer.invoke('settings:save', settings),
+    curseforgeStatus: () => ipcRenderer.invoke('secrets:curseforgeStatus'),
+    setCurseForgeKey: (apiKey) => ipcRenderer.invoke('secrets:setCurseForgeKey', apiKey),
+    studioTokenStatus: () => ipcRenderer.invoke('secrets:studioTokenStatus'),
+    setStudioAdminToken: (token) => ipcRenderer.invoke('secrets:setStudioAdminToken', token),
+  },
+  accounts: {
+    list: () => ipcRenderer.invoke('accounts:list'),
+    signInBrowser: () => ipcRenderer.invoke('accounts:signInBrowser'),
+    startDeviceCode: () => ipcRenderer.invoke('accounts:startDeviceCode'),
+    completeDeviceCode: () => ipcRenderer.invoke('accounts:completeDeviceCode'),
+    cancelDeviceCode: () => ipcRenderer.invoke('accounts:cancelDeviceCode'),
+    setActive: (id) => ipcRenderer.invoke('accounts:setActive', id),
+    remove: (id) => ipcRenderer.invoke('accounts:remove', id),
+    getSkin: (uuidOrUsername, knownSkinUrl) =>
+      ipcRenderer.invoke('accounts:getSkin', uuidOrUsername, knownSkinUrl),
+  },
+  java: {
+    discover: () => ipcRenderer.invoke('java:discover'),
+    installManaged: (major) => ipcRenderer.invoke('java:installManaged', major),
+    pickExecutable: () => ipcRenderer.invoke('java:pickExecutable'),
+  },
+  versions: {
+    listMinecraft: () => ipcRenderer.invoke('versions:listMinecraft'),
+    loaderSupport: (mcVersion) => ipcRenderer.invoke('versions:loaderSupport', mcVersion),
+  },
+  folders: {
+    list: () => ipcRenderer.invoke('folders:list'),
+    create: (name, color) => ipcRenderer.invoke('folders:create', name, color),
+    rename: (id, name, color) => ipcRenderer.invoke('folders:rename', id, name, color),
+    delete: (id) => ipcRenderer.invoke('folders:delete', id),
+  },
+  profiles: {
+    list: () => ipcRenderer.invoke('profiles:list'),
+    create: (input) => ipcRenderer.invoke('profiles:create', input),
+    update: (input) => ipcRenderer.invoke('profiles:update', input),
+    duplicate: (id) => ipcRenderer.invoke('profiles:duplicate', id),
+    delete: (id, deleteFiles) => ipcRenderer.invoke('profiles:delete', id, deleteFiles),
+    reorder: (orderedIds) => ipcRenderer.invoke('profiles:reorder', orderedIds),
+    toggleContent: (profileId, itemId) =>
+      ipcRenderer.invoke('profiles:toggleContent', profileId, itemId),
+    removeContent: (profileId, itemId) =>
+      ipcRenderer.invoke('profiles:removeContent', profileId, itemId),
+    checkUpdates: (profileId) => ipcRenderer.invoke('profiles:checkUpdates', profileId),
+    updateContentItem: (profileId, itemId) =>
+      ipcRenderer.invoke('profiles:updateContentItem', profileId, itemId),
+    backup: (profileId, askLocation) =>
+      ipcRenderer.invoke('profiles:backup', profileId, askLocation),
+    pickImportArchive: () => ipcRenderer.invoke('profiles:pickImportArchive'),
+    importInstanceFolder: (name, mcVersion, loader, loaderVersion) =>
+      ipcRenderer.invoke('profiles:importInstanceFolder', name, mcVersion, loader, loaderVersion),
+    pickImageDataUrl: (title) => ipcRenderer.invoke('profiles:pickImageDataUrl', title),
+  },
+  emberConfig: {
+    get: (profileId) => ipcRenderer.invoke('emberConfig:get', profileId),
+    save: (profileId, config) => ipcRenderer.invoke('emberConfig:save', profileId, config),
+  },
+  catalog: {
+    providerStatuses: () => ipcRenderer.invoke('catalog:providerStatuses'),
+    search: (params) => ipcRenderer.invoke('catalog:search', params),
+    versions: (provider, projectId, gameVersion, loader) =>
+      ipcRenderer.invoke('catalog:versions', provider, projectId, gameVersion, loader),
+    reviewInstall: (profileId, target, selectedVersion) =>
+      ipcRenderer.invoke('catalog:reviewInstall', profileId, target, selectedVersion),
+    install: (plan) => ipcRenderer.invoke('catalog:install', plan),
+    cancelDownload: (taskId) => ipcRenderer.invoke('catalog:cancelDownload', taskId),
+    onDownloadProgress: (cb) => subscribe('download:progress', cb),
+  },
+  capes: {
+    getState: () => ipcRenderer.invoke('capes:getState'),
+    upload: (name, base64Png, actor) => ipcRenderer.invoke('capes:upload', name, base64Png, actor),
+    delete: (capeId, actor) => ipcRenderer.invoke('capes:delete', capeId, actor),
+    lookupPlayer: (query) => ipcRenderer.invoke('capes:lookupPlayer', query),
+    assign: (params) => ipcRenderer.invoke('capes:assign', params),
+    setOptIn: (params) => ipcRenderer.invoke('capes:setOptIn', params),
+  },
+  store: {
+    getState: () => ipcRenderer.invoke('store:getState'),
+    syncNow: () => ipcRenderer.invoke('store:syncNow'),
+    createItem: (input, actor) => ipcRenderer.invoke('store:createItem', input, actor),
+    updateItem: (input, actor) => ipcRenderer.invoke('store:updateItem', input, actor),
+    deleteItem: (itemId, actor) => ipcRenderer.invoke('store:deleteItem', itemId, actor),
+    grantItem: (params) => ipcRenderer.invoke('store:grantItem', params),
+    revokeItem: (params) => ipcRenderer.invoke('store:revokeItem', params),
+    purchaseOrClaim: (params) => ipcRenderer.invoke('store:purchaseOrClaim', params),
+    equip: (params) => ipcRenderer.invoke('store:equip', params),
+    setOptIn: (params) => ipcRenderer.invoke('store:setOptIn', params),
+    onUpdated: (cb) => subscribe('store:updated', () => cb()),
+  },
+  launch: {
+    start: (profileId) => ipcRenderer.invoke('launch:start', profileId),
+    stop: (profileId) => ipcRenderer.invoke('launch:stop', profileId),
+    running: () => ipcRenderer.invoke('launch:running'),
+    onProgress: (cb) => subscribe('launch:progress', cb),
+    onLog: (cb) => subscribe('launch:log', cb),
+    onCrash: (cb) => subscribe('launch:crash', cb),
+  },
+  studio: {
+    status: () => ipcRenderer.invoke('studio:status'),
+    unlock: (password) => ipcRenderer.invoke('studio:unlock', password),
+    lock: () => ipcRenderer.invoke('studio:lock'),
+  },
+  bedrock: {
+    detect: () => ipcRenderer.invoke('bedrock:detect'),
+    listProfiles: () => ipcRenderer.invoke('bedrock:listProfiles'),
+    createProfile: (input) => ipcRenderer.invoke('bedrock:createProfile', input),
+    deleteProfile: (id) => ipcRenderer.invoke('bedrock:deleteProfile', id),
+    launch: (profileId) => ipcRenderer.invoke('bedrock:launch', profileId),
+    openStore: () => ipcRenderer.invoke('bedrock:openStore'),
+    importAddon: () => ipcRenderer.invoke('bedrock:importAddon'),
+    backupWorld: (worldPath, worldName) =>
+      ipcRenderer.invoke('bedrock:backupWorld', worldPath, worldName),
+  },
+};
+
+contextBridge.exposeInMainWorld('ember', api);

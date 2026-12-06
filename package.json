@@ -1,0 +1,46 @@
+{
+  "name": "ember-client",
+  "productName": "Ember Client",
+  "version": "0.1.0",
+  "description": "Ember Client — Original Minecraft: Java Edition desktop launcher and modular in-game client",
+  "main": "dist-main/main/index.js",
+  "author": "Ember Client",
+  "license": "MIT",
+  "scripts": {
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "dev:renderer": "vite",
+    "dev:main": "tsc -p tsconfig.main.json --watch",
+    "dev": "npm run build:main && concurrently -k -n VITE,MAIN,ELECTRON \"vite\" \"tsc -p tsconfig.main.json --watch\" \"wait-on http://localhost:5173 && electron .\"",
+    "start": "npm run build && electron .",
+    "start:studio": "npm run build && electron . --mode=studio",
+    "package:dir": "npm run build && electron-builder --win --dir",
+    "build:desktop": "node scripts/build-shareable-exes.mjs",
+    "build:exes": "node scripts/build-shareable-exes.mjs",
+    "package:win": "npm run build && electron-builder --win",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit"
+  },
+  "dependencies": {
+    "adm-zip": "^0.5.16",
+    "lucide-react": "^0.469.0"
+  },
+  "devDependencies": {
+    "@types/adm-zip": "^0.5.7",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "rcedit": "^5.0.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sharp": "^0.33.5",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "wait-on": "^8.0.1"
+  }
+}

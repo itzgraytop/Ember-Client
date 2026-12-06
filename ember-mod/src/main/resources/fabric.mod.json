@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "emberclient",
+  "version": "${version}",
+  "name": "Ember Client",
+  "description": "Original modular client-side HUD, Zoom, Waypoints, and Ember Cape support for Ember Client profiles.",
+  "authors": ["Ember Client"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.emberclient.EmberClientMod"
+    ]
+  },
+  "mixins": [
+    "emberclient.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
