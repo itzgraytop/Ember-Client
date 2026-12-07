@@ -1,16 +1,11 @@
 import React, { useState } from 'react';
-import {
-  Check,
-  CheckCircle2,
-  Copy,
-  ExternalLink,
-  KeyRound,
-  LogIn,
-  LogOut,
-  ShieldCheck,
-  XCircle,
-} from 'lucide-react';
-import type { DeviceCodePrompt, LauncherSettings, MinecraftAccount, NavSection } from '../../shared/types';
+import { Check, Copy, ExternalLink, KeyRound, Plus, XCircle } from 'lucide-react';
+import type {
+  DeviceCodePrompt,
+  LauncherSettings,
+  MinecraftAccount,
+  NavSection,
+} from '../../shared/types';
 import { MinecraftAvatar } from '../components/MinecraftAvatar';
 
 interface AccountsPageProps {
@@ -34,6 +29,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
 }) => {
   const [devicePrompt, setDevicePrompt] = useState<DeviceCodePrompt | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -45,7 +41,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
     try {
       const account = await window.ember.accounts.signInBrowser();
       await onRefreshAccounts();
-      onNotify(`Signed in as ${account.username} (Minecraft: Java Edition verified).`);
+      onNotify(`Signed in as ${account.username}.`);
     } catch (err) {
       setError(cleanIpcError(err));
     } finally {
@@ -62,7 +58,7 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
       const account = await window.ember.accounts.completeDeviceCode();
       setDevicePrompt(null);
       await onRefreshAccounts();
-      onNotify(`Signed in as ${account.username} (Minecraft: Java Edition verified).`);
+      onNotify(`Signed in as ${account.username}.`);
     } catch (err) {
       setDevicePrompt(null);
       setError(cleanIpcError(err));
@@ -77,64 +73,137 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
     setSigningIn(false);
   };
 
+  const handleSelectAccount = async (acc: MinecraftAccount) => {
+    if (acc.isActive || busyId) return;
+    setBusyId(acc.id);
+    try {
+      await window.ember.accounts.setActive(acc.id);
+      await onRefreshAccounts();
+      onNotify(`Selected ${acc.username}.`);
+    } catch (err) {
+      setError(cleanIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRemoveAccount = async (acc: MinecraftAccount) => {
+    if (busyId) return;
+    if (!confirm(`Remove ${acc.username} and clear its stored sign-in tokens?`)) return;
+    setBusyId(acc.id);
+    try {
+      await window.ember.accounts.remove(acc.id);
+      await onRefreshAccounts();
+      onNotify(`Removed ${acc.username}.`);
+    } catch (err) {
+      setError(cleanIpcError(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
-    <div className="stack" style={{ gap: 16 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="stack" style={{ gap: 22, paddingTop: 4 }}>
+      {/* Clean Minimal Header */}
+      <div
+        className="row-between"
+        style={{ alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}
+      >
         <div>
-          <h1 className="page-title">Microsoft Accounts</h1>
-          <p className="page-subtitle">
-            Sign in through Microsoft’s official OAuth 2.0 flow. Ember Client never asks for or stores your password.
+          <div
+            style={{
+              fontSize: 11,
+              fontWeight: 800,
+              letterSpacing: '0.13em',
+              textTransform: 'uppercase',
+              color: 'var(--accent)',
+              marginBottom: 4,
+            }}
+          >
+            Microsoft Identity
+          </div>
+          <h1
+            style={{
+              margin: 0,
+              fontSize: 28,
+              fontWeight: 800,
+              letterSpacing: '-0.02em',
+              lineHeight: 1.15,
+            }}
+          >
+            Accounts
+          </h1>
+          <p
+            style={{
+              margin: '8px 0 0',
+              fontSize: 13.5,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            Sign-in happens in Microsoft&apos;s browser/device-code flow. Ember Client never asks
+            for your Microsoft password.
           </p>
         </div>
 
-        <div className="row" style={{ flexWrap: 'wrap' }}>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap', paddingTop: 4 }}>
           {hasCustomClientId && (
             <button
               type="button"
               className="btn"
               disabled={signingIn}
+              style={{ borderRadius: 10, padding: '10px 15px' }}
               onClick={() => void startDeviceCodeSignIn()}
             >
-              <KeyRound size={14} /> Device Code (Custom Entra ID)
+              <KeyRound size={14} /> Device Code
             </button>
           )}
           <button
             type="button"
             className="btn btn-primary"
             disabled={signingIn}
+            style={{
+              borderRadius: 10,
+              padding: '10px 18px',
+              fontSize: 13.5,
+              fontWeight: 700,
+            }}
             onClick={() => void startBrowserSignIn()}
           >
-            <LogIn size={15} />
-            {signingIn ? 'Waiting for Microsoft Sign-In...' : 'Sign In with Microsoft'}
+            <Plus size={15} />
+            {signingIn ? 'Signing in...' : 'Add Microsoft account'}
           </button>
         </div>
       </div>
 
-      <div className="banner">
-        <ShieldCheck size={17} style={{ flexShrink: 0, marginTop: 1 }} />
-        <div>
-          <strong>Official Authentication & Ownership Check:</strong> Clicking <strong>Sign In with Microsoft</strong> opens
-          Microsoft’s official login page directly, verifies Minecraft: Java Edition ownership through Xbox Live → XSTS →
-          Minecraft Services, and encrypts your refresh token using Windows DPAPI / OS Keychain. Cracked or offline
-          bypasses are not supported.
+      {error && (
+        <div className="banner banner-danger" role="alert">
+          {error}
         </div>
-      </div>
+      )}
 
-      {error && <div className="banner banner-danger">{error}</div>}
-
-      {/* Active Device Code Sign-In Card (when using optional custom Entra Client ID) */}
+      {/* Active Device Code Sign-In Card (only visible during device-code flow) */}
       {devicePrompt && (
-        <div className="card stack" style={{ borderColor: 'var(--accent)', gap: 12 }}>
+        <div
+          className="card stack"
+          style={{
+            borderColor: 'var(--accent)',
+            borderRadius: 14,
+            gap: 12,
+            maxWidth: 640,
+          }}
+        >
           <div className="row-between">
-            <h2 style={{ margin: 0, fontSize: 17 }}>Complete Sign-In in Your Browser</h2>
-            <button type="button" className="btn btn-sm btn-danger" onClick={() => void cancelSignIn()}>
+            <h2 style={{ margin: 0, fontSize: 16 }}>Complete Sign-In in Your Browser</h2>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              onClick={() => void cancelSignIn()}
+            >
               <XCircle size={13} /> Cancel
             </button>
           </div>
           <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-            1. Open Microsoft’s official sign-in link below (already opened in your browser).
-            <br />
-            2. Enter the one-time verification code shown below and sign in with your Microsoft account that owns Minecraft: Java Edition.
+            Enter this one-time code at Microsoft&apos;s sign-in page:
           </div>
           <div
             className="card-elevated row-between"
@@ -142,15 +211,15 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
           >
             <code
               style={{
-                fontSize: 26,
+                fontSize: 24,
                 fontWeight: 800,
-                letterSpacing: '0.18em',
+                letterSpacing: '0.16em',
                 color: '#fff',
               }}
             >
               {devicePrompt.userCode}
             </code>
-            <div className="row">
+            <div className="row" style={{ gap: 8 }}>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -161,93 +230,185 @@ export const AccountsPage: React.FC<AccountsPageProps> = ({
                 }}
               >
                 {copiedCode ? <Check size={13} /> : <Copy size={13} />}
-                {copiedCode ? 'Copied' : 'Copy Code'}
+                {copiedCode ? 'Copied' : 'Copy'}
               </button>
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                onClick={() => void window.ember.system.openExternal(devicePrompt.verificationUri)}
+                onClick={() =>
+                  void window.ember.system.openExternal(devicePrompt.verificationUri)
+                }
               >
-                <ExternalLink size={13} /> Open {devicePrompt.verificationUri}
+                <ExternalLink size={13} /> Open Browser
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Signed-In Accounts List */}
-      <div className="card stack" style={{ gap: 12 }}>
-        <h2 style={{ margin: 0, fontSize: 16 }}>Signed-In Accounts ({accounts.length})</h2>
-        {accounts.length === 0 ? (
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', padding: '12px 0' }}>
-            No accounts signed in yet. Click <strong>Sign In with Microsoft</strong> above to connect your Minecraft: Java Edition account.
+      {/* Accounts Card Grid */}
+      {accounts.length === 0 ? (
+        <div
+          style={{
+            maxWidth: 440,
+            padding: '24px 22px',
+            borderRadius: 14,
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--border-color)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+          }}
+        >
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 15 }}>No accounts connected</div>
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+              Add your Microsoft account to play Minecraft: Java Edition and sync cosmetics.
+            </div>
           </div>
-        ) : (
-          <div className="stack" style={{ gap: 8 }}>
-            {accounts.map((acc) => (
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={signingIn}
+            style={{ borderRadius: 10, padding: '10px 16px', alignSelf: 'flex-start' }}
+            onClick={() => void startBrowserSignIn()}
+          >
+            <Plus size={15} /> Add Microsoft account
+          </button>
+        </div>
+      ) : (
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 430px))',
+            gap: 16,
+          }}
+        >
+          {accounts.map((acc) => {
+            const isSelected = acc.isActive;
+            const isBusy = busyId === acc.id;
+            return (
               <div
                 key={acc.id}
-                className="card-elevated row-between"
                 style={{
-                  borderColor: acc.isActive ? 'var(--accent)' : 'var(--border-color)',
+                  padding: '20px 20px 18px',
+                  borderRadius: 14,
+                  background: 'var(--bg-surface)',
+                  border: isSelected
+                    ? '1.5px solid rgba(255, 255, 255, 0.48)'
+                    : '1px solid var(--border-color)',
+                  boxShadow: isSelected ? '0 8px 28px rgba(0, 0, 0, 0.35)' : 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 16,
+                  transition: 'border-color 0.15s ease, box-shadow 0.15s ease',
                 }}
               >
-                <div className="row" style={{ gap: 12 }}>
-                  <MinecraftAvatar
-                    uuid={acc.id}
-                    username={acc.username}
-                    skinUrl={acc.skinUrl}
-                    size={42}
-                    borderRadius={7}
-                  />
-                  <div>
-                    <div className="row" style={{ gap: 7 }}>
-                      <strong style={{ fontSize: 15 }}>{acc.username}</strong>
-                      {acc.isActive && <span className="badge badge-accent">Active</span>}
-                      {acc.ownsJavaEdition && (
-                        <span className="badge badge-success">
-                          <CheckCircle2 size={11} /> Java Edition Verified
-                        </span>
-                      )}
+                {/* Avatar + Username + UUID */}
+                <div className="row" style={{ gap: 14 }}>
+                  <div
+                    style={{
+                      padding: 2,
+                      borderRadius: 12,
+                      background: 'var(--bg-base)',
+                      border: '1px solid var(--border-color)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <MinecraftAvatar
+                      uuid={acc.id}
+                      username={acc.username}
+                      skinUrl={acc.skinUrl}
+                      size={44}
+                      borderRadius={9}
+                    />
+                  </div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        fontSize: 16,
+                        color: 'var(--text-primary)',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {acc.username}
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      UUID: <code>{acc.uuid}</code>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        fontFamily: 'Consolas, monospace',
+                        color: 'var(--text-muted)',
+                        marginTop: 2,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                      title={acc.uuid}
+                    >
+                      {acc.id}
                     </div>
                   </div>
                 </div>
 
-                <div className="row">
-                  {!acc.isActive && (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={async () => {
-                        await window.ember.accounts.setActive(acc.id);
-                        await onRefreshAccounts();
-                        onNotify(`Switched active account to ${acc.username}.`);
-                      }}
-                    >
-                      Set Active
-                    </button>
-                  )}
+                {/* Equal-Width Selected & Remove Buttons */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: 10,
+                  }}
+                >
                   <button
                     type="button"
-                    className="btn btn-sm btn-danger"
-                    onClick={async () => {
-                      if (!confirm(`Sign out and remove stored tokens for ${acc.username}?`)) return;
-                      await window.ember.accounts.remove(acc.id);
-                      await onRefreshAccounts();
-                      onNotify(`Signed out ${acc.username}.`);
+                    disabled={isSelected || isBusy}
+                    aria-pressed={isSelected}
+                    onClick={() => void handleSelectAccount(acc)}
+                    style={{
+                      padding: '10px 14px',
+                      borderRadius: 9,
+                      border: isSelected
+                        ? '1px solid rgba(255, 255, 255, 0.12)'
+                        : '1px solid var(--border-strong)',
+                      background: isSelected ? 'var(--bg-elevated)' : 'var(--bg-hover)',
+                      color: 'var(--text-primary)',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: isSelected ? 'default' : 'pointer',
+                      opacity: isBusy ? 0.6 : 1,
+                      transition: 'background 0.15s ease, border-color 0.15s ease',
                     }}
                   >
-                    <LogOut size={13} /> Sign Out
+                    {isSelected ? 'Selected' : 'Select'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleRemoveAccount(acc)}
+                    style={{
+                      padding: '10px 14px',
+                      borderRadius: 9,
+                      border: '1px solid rgba(220, 38, 38, 0.36)',
+                      background: 'rgba(185, 28, 28, 0.1)',
+                      color: '#f87171',
+                      fontSize: 13,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      opacity: isBusy ? 0.6 : 1,
+                      transition: 'background 0.15s ease, border-color 0.15s ease, color 0.15s ease',
+                    }}
+                  >
+                    Remove
                   </button>
                 </div>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };
