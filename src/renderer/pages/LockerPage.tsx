@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { CheckCircle2, Shield, ShoppingBag, Sparkles, UserCheck, UserX } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Shield, ShoppingBag, Sparkles, UserCheck, UserX, X } from 'lucide-react';
 import type {
   CosmeticCategory,
   CosmeticsStoreState,
@@ -8,7 +8,7 @@ import type {
   StoreCosmeticItem,
 } from '../../shared/types';
 import { DEFAULT_COSMETIC_CATEGORIES } from '../../shared/defaults';
-import { CapePreview3D } from '../components/CapePreview3D';
+import { CapePreview3D, type EquippedCosmeticLayer } from '../components/CapePreview3D';
 
 interface LockerPageProps {
   activeAccount: MinecraftAccount | null;
@@ -38,6 +38,12 @@ export const LockerPage: React.FC<LockerPageProps> = ({
     return unsub;
   }, []);
 
+  useEffect(() => {
+    if (slots.length > 0 && !slots.some((s) => s.id === activeSlot)) {
+      setActiveSlot(slots[0].id);
+    }
+  }, [slots, activeSlot]);
+
   const playerUuid = activeAccount?.id ?? 'local-preview-player';
   const playerName = activeAccount?.username ?? 'Local Player';
   const inventory = state?.inventories.find((i) => i.uuid === playerUuid) ?? null;
@@ -45,10 +51,38 @@ export const LockerPage: React.FC<LockerPageProps> = ({
 
   const ownedItems = (state?.items ?? []).filter((i) => inventory?.ownedItemIds.includes(i.id));
   const slotItems = ownedItems.filter((i) => i.category === activeSlot);
-  const equippedCape: StoreCosmeticItem | null =
-    ownedItems.find((i) => i.id === inventory?.equipped.cape && i.category === 'cape') ?? null;
-  const equippedInActiveSlot: StoreCosmeticItem | null =
-    ownedItems.find((i) => i.id === inventory?.equipped[activeSlot]) ?? null;
+
+  // Collect ALL equipped cosmetics across every slot so they render simultaneously on the player!
+  const allEquippedItems: StoreCosmeticItem[] = useMemo(() => {
+    if (!inventory?.equipped) return [];
+    const seen = new Set<string>();
+    const list: StoreCosmeticItem[] = [];
+    for (const itemId of Object.values(inventory.equipped)) {
+      if (!itemId || seen.has(itemId)) continue;
+      const found = ownedItems.find((i) => i.id === itemId);
+      if (found) {
+        seen.add(itemId);
+        list.push(found);
+      }
+    }
+    return list;
+  }, [inventory, ownedItems]);
+
+  const equippedLayers: EquippedCosmeticLayer[] = useMemo(
+    () =>
+      optedIn
+        ? allEquippedItems.map((item) => ({
+            id: item.id,
+            name: item.name,
+            category: item.category,
+            previewColor: item.previewColor,
+            textureDataUrl: item.textureDataUrl,
+            javaModels: item.javaModels,
+            modelTransform: item.modelTransform,
+          }))
+        : [],
+    [optedIn, allEquippedItems]
+  );
 
   const handleEquip = async (category: CosmeticCategory, itemId: string | null) => {
     try {
@@ -105,42 +139,65 @@ export const LockerPage: React.FC<LockerPageProps> = ({
       <div style={{ display: 'grid', gridTemplateColumns: '340px 1fr', gap: 16, alignItems: 'start' }}>
         <div className="stack" style={{ gap: 12 }}>
           <CapePreview3D
-            capeDataUrl={
-              optedIn && !(equippedInActiveSlot?.javaModels && equippedInActiveSlot.javaModels.length > 0)
-                ? equippedCape?.textureDataUrl ?? null
-                : null
-            }
+            capeDataUrl={null}
             capeName={
-              equippedInActiveSlot
-                ? `Equipped: ${equippedInActiveSlot.name}`
-                : equippedCape
-                  ? `Equipped: ${equippedCape.name}`
-                  : 'Your Minecraft Skin'
+              optedIn && allEquippedItems.length > 0
+                ? allEquippedItems.length === 1
+                  ? `Wearing: ${allEquippedItems[0].name}`
+                  : `Wearing ${allEquippedItems.length} Cosmetics: ${allEquippedItems.map((i) => i.name).join(', ')}`
+                : 'Your Minecraft Skin'
             }
             skinUuid={activeAccount?.id}
             skinUsername={activeAccount?.username}
             skinUrl={activeAccount?.skinUrl}
-            cosmeticCategory={optedIn ? equippedInActiveSlot?.category ?? (equippedCape ? 'cape' : null) : null}
-            cosmeticColor={equippedInActiveSlot?.previewColor ?? equippedCape?.previewColor ?? null}
-            javaModels={optedIn ? equippedInActiveSlot?.javaModels ?? null : null}
-            modelTextureDataUrl={optedIn ? equippedInActiveSlot?.textureDataUrl ?? null : null}
-            modelTransform={optedIn ? equippedInActiveSlot?.modelTransform ?? null : null}
+            equippedCosmetics={equippedLayers}
           />
 
           <div className="card stack" style={{ gap: 8 }}>
-            <div className="row">
-              <Shield size={15} color="var(--accent-hover)" />
-              <strong style={{ fontSize: 13.5 }}>Equipped Loadout</strong>
+            <div className="row-between">
+              <div className="row">
+                <Shield size={15} color="var(--accent-hover)" />
+                <strong style={{ fontSize: 13.5 }}>Equipped Loadout</strong>
+              </div>
+              <span className="badge badge-accent">{allEquippedItems.length} Active</span>
             </div>
             {slots.map((slot) => {
               const eqId = inventory?.equipped[slot.id] ?? null;
               const eqItem = ownedItems.find((i) => i.id === eqId);
               return (
-                <div key={slot.id} className="row-between" style={{ fontSize: 12.5 }}>
-                  <span style={{ color: 'var(--text-secondary)' }}>{slot.label}</span>
-                  <span className={`badge ${eqItem ? 'badge-accent' : ''}`}>
-                    {eqItem ? eqItem.name : 'None'}
-                  </span>
+                <div key={slot.id} className="row-between" style={{ fontSize: 12.5, gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSlot(slot.id)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      color: activeSlot === slot.id ? 'var(--text-primary)' : 'var(--text-secondary)',
+                      fontWeight: activeSlot === slot.id ? 600 : 400,
+                      cursor: 'pointer',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    {slot.label}
+                  </button>
+                  <div className="row" style={{ gap: 5 }}>
+                    <span className={`badge ${eqItem ? 'badge-accent' : ''}`}>
+                      {eqItem ? eqItem.name : 'None'}
+                    </span>
+                    {eqItem && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '2px 5px' }}
+                        aria-label={`Unequip ${eqItem.name}`}
+                        title={`Unequip ${eqItem.name}`}
+                        onClick={() => void handleEquip(slot.id, null)}
+                      >
+                        <X size={11} />
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })}

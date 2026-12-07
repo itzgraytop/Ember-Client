@@ -11,6 +11,16 @@ import {
   type ParsedJavaModel,
 } from '../utils/javaModelParser';
 
+export interface EquippedCosmeticLayer {
+  id: string;
+  name: string;
+  category: CosmeticCategory;
+  previewColor?: string | null;
+  textureDataUrl?: string | null;
+  javaModels?: CosmeticJavaModelFile[] | null;
+  modelTransform?: CosmeticModelTransform | null;
+}
+
 interface CapePreview3DProps {
   capeDataUrl: string | null;
   capeName?: string;
@@ -22,6 +32,7 @@ interface CapePreview3DProps {
   javaModels?: CosmeticJavaModelFile[] | null;
   modelTextureDataUrl?: string | null;
   modelTransform?: CosmeticModelTransform | null;
+  equippedCosmetics?: EquippedCosmeticLayer[];
   showRigGizmo?: boolean;
   canvasHeight?: number;
   onCaptureSnapshot?: (dataUrl: string) => void;
@@ -252,38 +263,129 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
   javaModels,
   modelTextureDataUrl,
   modelTransform,
+  equippedCosmetics,
   showRigGizmo = false,
   canvasHeight = 300,
   onCaptureSnapshot,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Parse the primary .java model file if provided
-  const parsedJavaModel: ParsedJavaModel | null = useMemo(() => {
-    if (!javaModels || javaModels.length === 0) return null;
-    for (const jm of javaModels) {
-      if (!jm?.content) continue;
-      const parsed = parseJavaModelGeometry(jm.content);
-      if (parsed.totalCubes > 0) return parsed;
-    }
-    return null;
-  }, [javaModels]);
+  const isMultiMode = Array.isArray(equippedCosmetics);
 
-  const hasJava3dModel = Boolean(parsedJavaModel && parsedJavaModel.totalCubes > 0);
+  // Build unified parsed list of cosmetic layers (supports 1 item in Builder/Store or N items simultaneously in Locker)
+  const parsedLayers = useMemo(() => {
+    const computeBounds = (parsed: ParsedJavaModel) => {
+      const boneByVar = new Map<string, ParsedJavaBone>();
+      for (const b of parsed.bones) boneByVar.set(b.varName, b);
+
+      let minX = Infinity,
+        minY = Infinity,
+        minZ = Infinity;
+      let maxX = -Infinity,
+        maxY = -Infinity,
+        maxZ = -Infinity;
+
+      for (const bone of parsed.bones) {
+        for (const cube of bone.cubes) {
+          const [ox, oy, oz] = cube.origin;
+          const [sw, sh, sd] = cube.size;
+          const inf = cube.inflate;
+          const xs = [ox - inf, ox + sw + inf];
+          const ys = [oy - inf, oy + sh + inf];
+          const zs = [oz - inf, oz + sd + inf];
+          for (const x of xs) {
+            for (const y of ys) {
+              for (const z of zs) {
+                const p = transformPointThroughBoneChain({ x, y, z }, bone, boneByVar);
+                if (p.x < minX) minX = p.x;
+                if (p.y < minY) minY = p.y;
+                if (p.z < minZ) minZ = p.z;
+                if (p.x > maxX) maxX = p.x;
+                if (p.y > maxY) maxY = p.y;
+                if (p.z > maxZ) maxZ = p.z;
+              }
+            }
+          }
+        }
+      }
+      if (!Number.isFinite(minX)) return null;
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      const cz = (minZ + maxZ) / 2;
+      const maxSpan = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 8);
+      return { cx, cy, cz, maxSpan, minY, maxY };
+    };
+
+    const parseFirstJava = (models?: CosmeticJavaModelFile[] | null): ParsedJavaModel | null => {
+      if (!models || models.length === 0) return null;
+      for (const jm of models) {
+        if (!jm?.content) continue;
+        const parsed = parseJavaModelGeometry(jm.content);
+        if (parsed.totalCubes > 0) return parsed;
+      }
+      return null;
+    };
+
+    if (isMultiMode) {
+      return (equippedCosmetics ?? []).map((item) => {
+        const parsed = parseFirstJava(item.javaModels);
+        return {
+          id: item.id,
+          name: item.name,
+          category: item.category,
+          color: item.previewColor || '#dc2626',
+          textureDataUrl: item.textureDataUrl ?? null,
+          capeDataUrl: item.category === 'cape' && !parsed ? item.textureDataUrl ?? null : null,
+          parsedJava: parsed,
+          bounds: parsed ? computeBounds(parsed) : null,
+          transform: item.modelTransform ?? null,
+        };
+      });
+    }
+
+    const parsed = parseFirstJava(javaModels);
+    if (!parsed && !capeDataUrl && !cosmeticCategory) return [];
+    return [
+      {
+        id: 'single-preview',
+        name: capeName || 'Preview',
+        category: cosmeticCategory ?? (capeDataUrl ? 'cape' : ('custom' as CosmeticCategory)),
+        color: cosmeticColor || '#dc2626',
+        textureDataUrl: modelTextureDataUrl ?? null,
+        capeDataUrl: capeDataUrl ?? null,
+        parsedJava: parsed,
+        bounds: parsed ? computeBounds(parsed) : null,
+        transform: modelTransform ?? null,
+      },
+    ];
+  }, [
+    isMultiMode,
+    equippedCosmetics,
+    javaModels,
+    capeDataUrl,
+    cosmeticCategory,
+    cosmeticColor,
+    modelTextureDataUrl,
+    modelTransform,
+    capeName,
+  ]);
+
+  const parsedJavaModel = parsedLayers.find((l) => l.parsedJava)?.parsedJava ?? null;
+  const hasJava3dModel = parsedLayers.some((l) => Boolean(l.parsedJava && l.parsedJava.totalCubes > 0));
 
   const isBackItem =
-    Boolean(capeDataUrl) ||
-    cosmeticCategory === 'cape' ||
-    cosmeticCategory === 'wings' ||
-    cosmeticCategory === 'cloak';
+    !isMultiMode &&
+    (Boolean(capeDataUrl) ||
+      cosmeticCategory === 'cape' ||
+      cosmeticCategory === 'wings' ||
+      cosmeticCategory === 'cloak');
 
   const [yaw, setYaw] = useState(isBackItem ? Math.PI * 0.85 : 0.35);
   const [pitch, setPitch] = useState(-0.14);
   const [zoomDist, setZoomDist] = useState(66);
   const [walking, setWalking] = useState(true);
   const [showPlayer, setShowPlayer] = useState(true);
-  const [capeImg, setCapeImg] = useState<HTMLImageElement | null>(null);
-  const [modelTexImg, setModelTexImg] = useState<HTMLImageElement | null>(null);
+  const [layerImages, setLayerImages] = useState<Record<string, HTMLImageElement>>({});
   const [skinImg, setSkinImg] = useState<HTMLImageElement | null>(null);
   const [skinSlim, setSkinSlim] = useState(false);
   const [loadedSkinName, setLoadedSkinName] = useState<string | null>(null);
@@ -295,30 +397,54 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
   });
 
   useEffect(() => {
-    setYaw(isBackItem && !hasJava3dModel ? Math.PI * 0.85 : 0.42);
-  }, [isBackItem, hasJava3dModel]);
+    if (!isMultiMode) {
+      setYaw(isBackItem && !hasJava3dModel ? Math.PI * 0.85 : 0.42);
+    }
+  }, [isMultiMode, isBackItem, hasJava3dModel]);
 
-  // Load cape texture
+  // Load textures (cape PNGs & .java UV PNGs) for all active cosmetic layers
+  const textureKeySignature = useMemo(
+    () =>
+      parsedLayers
+        .map((l) => `${l.id}:${l.capeDataUrl || l.textureDataUrl || ''}`)
+        .join('|'),
+    [parsedLayers]
+  );
+
   useEffect(() => {
-    if (!capeDataUrl) {
-      setCapeImg(null);
+    let cancelled = false;
+    const targets = parsedLayers
+      .map((l) => ({ id: l.id, url: l.capeDataUrl || l.textureDataUrl }))
+      .filter((t): t is { id: string; url: string } => Boolean(t.url));
+
+    if (targets.length === 0) {
+      setLayerImages({});
       return;
     }
-    const img = new Image();
-    img.onload = () => setCapeImg(img);
-    img.src = capeDataUrl;
-  }, [capeDataUrl]);
 
-  // Load .java model UV texture PNG
-  useEffect(() => {
-    if (!modelTextureDataUrl) {
-      setModelTexImg(null);
-      return;
+    const loaded: Record<string, HTMLImageElement> = {};
+    let remaining = targets.length;
+
+    for (const t of targets) {
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled) return;
+        loaded[t.id] = img;
+        remaining--;
+        setLayerImages({ ...loaded });
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        remaining--;
+        if (remaining <= 0) setLayerImages({ ...loaded });
+      };
+      img.src = t.url;
     }
-    const img = new Image();
-    img.onload = () => setModelTexImg(img);
-    img.src = modelTextureDataUrl;
-  }, [modelTextureDataUrl]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [textureKeySignature]);
 
   // Fetch & load the player's official Minecraft skin via main process (zero CORS issues)
   useEffect(() => {
@@ -356,50 +482,6 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     };
   }, [skinUuid, skinUsername, skinUrl]);
 
-  // Precompute bounding box of parsed .java model so standalone "Model Only" view auto-centers cleanly
-  const javaModelBounds = useMemo(() => {
-    if (!parsedJavaModel || parsedJavaModel.totalCubes === 0) return null;
-    const boneByVar = new Map<string, ParsedJavaBone>();
-    for (const b of parsedJavaModel.bones) boneByVar.set(b.varName, b);
-
-    let minX = Infinity,
-      minY = Infinity,
-      minZ = Infinity;
-    let maxX = -Infinity,
-      maxY = -Infinity,
-      maxZ = -Infinity;
-
-    for (const bone of parsedJavaModel.bones) {
-      for (const cube of bone.cubes) {
-        const [ox, oy, oz] = cube.origin;
-        const [sw, sh, sd] = cube.size;
-        const inf = cube.inflate;
-        const xs = [ox - inf, ox + sw + inf];
-        const ys = [oy - inf, oy + sh + inf];
-        const zs = [oz - inf, oz + sd + inf];
-        for (const x of xs) {
-          for (const y of ys) {
-            for (const z of zs) {
-              const p = transformPointThroughBoneChain({ x, y, z }, bone, boneByVar);
-              if (p.x < minX) minX = p.x;
-              if (p.y < minY) minY = p.y;
-              if (p.z < minZ) minZ = p.z;
-              if (p.x > maxX) maxX = p.x;
-              if (p.y > maxY) maxY = p.y;
-              if (p.z > maxZ) maxZ = p.z;
-            }
-          }
-        }
-      }
-    }
-    if (!Number.isFinite(minX)) return null;
-    const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
-    const cz = (minZ + maxZ) / 2;
-    const maxSpan = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 8);
-    return { cx, cy, cz, maxSpan, minY, maxY };
-  }, [parsedJavaModel]);
-
   useEffect(() => {
     let rafId = 0;
     const start = performance.now();
@@ -414,7 +496,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
-      const accent = cosmeticColor || '#dc2626';
+      const accent = cosmeticColor || parsedLayers[0]?.color || '#dc2626';
 
       // Subtle floor spotlight
       const grad = ctx.createRadialGradient(w / 2, h * 0.78, 12, w / 2, h * 0.78, 130);
@@ -528,87 +610,95 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         }
       }
 
-      // Cape Mesh (when no custom .java 3D model is overriding it)
-      if (!hasJava3dModel) {
-        if (capeImg || cosmeticCategory === 'cape') {
+      // Non-.java cosmetic layers (Capes + fallback Wings/Hat/Cloak meshes — ALL rendered simultaneously!)
+      const activeCapeLayer = parsedLayers.find(
+        (l) => !l.parsedJava && (Boolean(l.capeDataUrl) || l.category === 'cape')
+      );
+      const activeCapeImg = activeCapeLayer ? layerImages[activeCapeLayer.id] ?? null : null;
+
+      if (showPlayer || !hasJava3dModel) {
+        if (activeCapeLayer) {
           boxes.push({
-            id: 'cape',
+            id: `cape-${activeCapeLayer.id}`,
             size: [10, 16, 1],
             pivot: [0, -10, 2.25],
             offset: [0, 8, 0.5],
             rotX: capeLift,
-            color: accent,
+            color: activeCapeLayer.color,
             shadeColor: '#3a0a0f',
             isCape: true,
           });
         }
 
-        // Generic 3D Preview Meshes when no .java model is attached
-        if (cosmeticCategory === 'wings') {
-          const flap = walking ? Math.sin(t * 1.4) * 0.22 : 0.08;
-          boxes.push(
-            {
-              id: 'wing-l',
-              size: [11, 14, 1],
-              pivot: [1.5, -7, 2.5],
-              offset: [5.5, 1, 0],
-              rotY: -0.45 - flap,
-              rotZ: -0.18,
-              color: accent,
-              shadeColor: '#1f0b0e',
-              alpha: 0.92,
-            },
-            {
-              id: 'wing-r',
-              size: [11, 14, 1],
-              pivot: [-1.5, -7, 2.5],
-              offset: [-5.5, 1, 0],
-              rotY: 0.45 + flap,
-              rotZ: 0.18,
-              color: accent,
-              shadeColor: '#1f0b0e',
-              alpha: 0.92,
-            }
-          );
-        } else if (cosmeticCategory === 'hat') {
-          boxes.push(
-            {
-              id: 'crown-base',
-              size: [9.4, 2.2, 9.4],
-              pivot: [0, -18.5, 0],
-              offset: [0, 0, 0],
-              color: accent,
-              shadeColor: '#451015',
-            },
-            {
-              id: 'crown-top',
-              size: [6.4, 2.2, 6.4],
-              pivot: [0, -20.5, 0],
-              offset: [0, 0, 0],
-              color: accent,
-              shadeColor: '#2a090c',
-            }
-          );
-        } else if (cosmeticCategory === 'cloak') {
-          boxes.push(
-            {
-              id: 'cloak-shoulders',
-              size: [12.5, 3, 6],
-              pivot: [0, -9.5, 0.4],
-              offset: [0, 0, 0],
-              color: accent,
-              shadeColor: '#2a090c',
-            },
-            {
-              id: 'cloak-back',
-              size: [11, 17, 1.2],
-              pivot: [0, -9, 2.4],
-              offset: [0, 8.5, 0.5],
-              rotX: capeLift * 0.85,
-              color: accent,
-              shadeColor: '#20070a',
-            }
-          );
+        for (const layer of parsedLayers) {
+          if (layer.parsedJava) continue;
+          const layerAccent = layer.color;
+          if (layer.category === 'wings') {
+            const flap = walking ? Math.sin(t * 1.4) * 0.22 : 0.08;
+            boxes.push(
+              {
+                id: `wing-l-${layer.id}`,
+                size: [11, 14, 1],
+                pivot: [1.5, -7, 2.5],
+                offset: [5.5, 1, 0],
+                rotY: -0.45 - flap,
+                rotZ: -0.18,
+                color: layerAccent,
+                shadeColor: '#1f0b0e',
+                alpha: 0.92,
+              },
+              {
+                id: `wing-r-${layer.id}`,
+                size: [11, 14, 1],
+                pivot: [-1.5, -7, 2.5],
+                offset: [-5.5, 1, 0],
+                rotY: 0.45 + flap,
+                rotZ: 0.18,
+                color: layerAccent,
+                shadeColor: '#1f0b0e',
+                alpha: 0.92,
+              }
+            );
+          } else if (layer.category === 'hat') {
+            boxes.push(
+              {
+                id: `crown-base-${layer.id}`,
+                size: [9.4, 2.2, 9.4],
+                pivot: [0, -18.5, 0],
+                offset: [0, 0, 0],
+                color: layerAccent,
+                shadeColor: '#451015',
+              },
+              {
+                id: `crown-top-${layer.id}`,
+                size: [6.4, 2.2, 6.4],
+                pivot: [0, -20.5, 0],
+                offset: [0, 0, 0],
+                color: layerAccent,
+                shadeColor: '#2a090c',
+              }
+            );
+          } else if (layer.category === 'cloak') {
+            boxes.push(
+              {
+                id: `cloak-shoulders-${layer.id}`,
+                size: [12.5, 3, 6],
+                pivot: [0, -9.5, 0.4],
+                offset: [0, 0, 0],
+                color: layerAccent,
+                shadeColor: '#2a090c',
+              },
+              {
+                id: `cloak-back-${layer.id}`,
+                size: [11, 17, 1.2],
+                pivot: [0, -9, 2.4],
+                offset: [0, 8.5, 0.5],
+                rotX: capeLift * 0.85,
+                color: layerAccent,
+                shadeColor: '#20070a',
+              }
+            );
+          }
         }
       }
 
@@ -621,6 +711,9 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         capeFace?: 'front' | 'back';
         skinUv?: UvRect;
         modelUv?: UvRect;
+        modelImg?: HTMLImageElement | null;
+        modelScaleX?: number;
+        modelScaleY?: number;
         isOverlay?: boolean;
       }
 
@@ -711,23 +804,26 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         }
       }
 
-      // 2) Push REAL .java 3D model cuboids (evaluated through full bone hierarchy + live rig!)
+      // 2) Push ALL equipped .java 3D model layers (evaluated through full bone hierarchy + per-item rig!)
       let rigGizmoWorld: Vec3 | null = null;
-      if (parsedJavaModel && parsedJavaModel.totalCubes > 0) {
+      const deg2rad = Math.PI / 180;
+      for (const layer of parsedLayers) {
+        const layerJava = layer.parsedJava;
+        if (!layerJava || layerJava.totalCubes === 0) continue;
+
         const boneByVar = new Map<string, ParsedJavaBone>();
-        for (const b of parsedJavaModel.bones) boneByVar.set(b.varName, b);
+        for (const b of layerJava.bones) boneByVar.set(b.varName, b);
 
-        const rigAnchor = modelTransform?.anchor ?? 'body';
-        const rigOffsetX = modelTransform?.offsetX ?? 0;
-        const rigOffsetY = modelTransform?.offsetY ?? 0;
-        const rigOffsetZ = modelTransform?.offsetZ ?? 0;
-        const deg2rad = Math.PI / 180;
-        const rigRx = (modelTransform?.rotX ?? 0) * deg2rad;
-        const rigRy = (modelTransform?.rotY ?? 0) * deg2rad;
-        const rigRz = (modelTransform?.rotZ ?? 0) * deg2rad;
-        const rigScale = Math.max(0.15, Math.min(3.5, modelTransform?.scale ?? 1));
+        const tr = layer.transform;
+        const rigAnchor = tr?.anchor ?? 'body';
+        const rigOffsetX = tr?.offsetX ?? 0;
+        const rigOffsetY = tr?.offsetY ?? 0;
+        const rigOffsetZ = tr?.offsetZ ?? 0;
+        const rigRx = (tr?.rotX ?? 0) * deg2rad;
+        const rigRy = (tr?.rotY ?? 0) * deg2rad;
+        const rigRz = (tr?.rotZ ?? 0) * deg2rad;
+        const rigScale = Math.max(0.15, Math.min(3.5, tr?.scale ?? 1));
 
-        // Player limb pivot & walk swing inheritance for the selected rig anchor
         let anchorPivot: [number, number, number] = [0, -10, 0];
         let limbRotX = 0;
         if (rigAnchor === 'back') {
@@ -748,19 +844,17 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           anchorPivot = [0, 14, 0];
         }
 
-        const modelCx = javaModelBounds?.cx ?? 0;
-        const modelCyPlayer = (javaModelBounds?.cy ?? 10) - 10;
-        const modelCz = javaModelBounds?.cz ?? 0;
+        const bounds = layer.bounds;
+        const modelCx = bounds?.cx ?? 0;
+        const modelCyPlayer = (bounds?.cy ?? 10) - 10;
+        const modelCz = bounds?.cz ?? 0;
 
-        // In standalone "Model Only" mode, auto-center and fit the model cleanly in the viewport.
         const fitScale =
-          !showPlayer && javaModelBounds
-            ? Math.min(2.2, Math.max(0.45, 24 / javaModelBounds.maxSpan))
-            : 1;
+          !showPlayer && bounds ? Math.min(2.2, Math.max(0.45, 24 / bounds.maxSpan)) : 1;
         const idleBob = walking && !showPlayer ? Math.sin(t) * 0.6 : 0;
 
         const transformRiggedPoint = (p: Vec3): Vec3 => {
-          if (!showPlayer) {
+          if (!showPlayer && !isMultiMode) {
             const centered: Vec3 = {
               x: (p.x - modelCx) * fitScale,
               y: (p.y - 10 - modelCyPlayer) * fitScale,
@@ -798,7 +892,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           return placed;
         };
 
-        if (showRigGizmo && showPlayer) {
+        if (showRigGizmo && showPlayer && !rigGizmoWorld) {
           let gizmoPt: Vec3 = {
             x: modelCx + rigOffsetX,
             y: modelCyPlayer - rigOffsetY,
@@ -820,7 +914,13 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           rigGizmoWorld = rotateCamera(gizmoPt, pitch, yaw);
         }
 
-        for (const bone of parsedJavaModel.bones) {
+        const texImg = layerImages[layer.id] ?? null;
+        const mTexW = layerJava.textureWidth || texImg?.width || 64;
+        const mTexH = layerJava.textureHeight || texImg?.height || 64;
+        const mScaleX = texImg ? texImg.width / mTexW : 1;
+        const mScaleY = texImg ? texImg.height / mTexH : 1;
+
+        for (const bone of layerJava.bones) {
           for (const cube of bone.cubes) {
             const [ox, oy, oz] = cube.origin;
             const [sw, sh, sd] = cube.size;
@@ -833,14 +933,14 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             const z1 = oz + sd + inf;
 
             const localVerts: Vec3[] = [
-              { x: x0, y: y0, z: z0 }, // 0: front-top-left
-              { x: x1, y: y0, z: z0 }, // 1: front-top-right
-              { x: x1, y: y1, z: z0 }, // 2: front-bottom-right
-              { x: x0, y: y1, z: z0 }, // 3: front-bottom-left
-              { x: x0, y: y0, z: z1 }, // 4: back-top-left
-              { x: x1, y: y0, z: z1 }, // 5: back-top-right
-              { x: x1, y: y1, z: z1 }, // 6: back-bottom-right
-              { x: x0, y: y1, z: z1 }, // 7: back-bottom-left
+              { x: x0, y: y0, z: z0 },
+              { x: x1, y: y0, z: z0 },
+              { x: x1, y: y1, z: z0 },
+              { x: x0, y: y1, z: z0 },
+              { x: x0, y: y0, z: z1 },
+              { x: x1, y: y0, z: z1 },
+              { x: x1, y: y1, z: z1 },
+              { x: x0, y: y1, z: z1 },
             ];
 
             const worldVerts = localVerts.map((lv) => {
@@ -859,27 +959,29 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
               const p3 = projected[i3];
 
               const cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
-              // Render flat 0-thickness planes (like thin wings/feathers) from both sides
               const isFlat = sw === 0 || sh === 0 || sd === 0;
               if (!isFlat && cross <= 0) continue;
 
               const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - 0.1;
               const fill =
                 fd.side === 'top'
-                  ? accent
+                  ? layer.color
                   : fd.side === 'bottom'
                     ? '#230a0e'
                     : fd.side === 'back' || fd.side === 'left' || fd.side === 'right'
                       ? '#52151d'
-                      : accent;
+                      : layer.color;
 
               faces.push({
                 pts: [p0, p1, p2, p3],
                 avgDepth,
                 fill,
-                stroke: modelTexImg ? 'transparent' : 'rgba(0,0,0,0.3)',
+                stroke: texImg ? 'transparent' : 'rgba(0,0,0,0.3)',
                 alpha: 1,
                 modelUv: uvs[fd.side],
+                modelImg: texImg,
+                modelScaleX: mScaleX,
+                modelScaleY: mScaleY,
               });
             }
           }
@@ -895,36 +997,33 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           : skinImg.height / 32
         : 1;
 
-      const modelTexW = parsedJavaModel?.textureWidth || modelTexImg?.width || 64;
-      const modelTexH = parsedJavaModel?.textureHeight || modelTexImg?.height || 64;
-      const modelScaleX = modelTexImg ? modelTexImg.width / modelTexW : 1;
-      const modelScaleY = modelTexImg ? modelTexImg.height / modelTexH : 1;
-
       for (const f of faces) {
         ctx.save();
         ctx.globalAlpha = f.alpha;
 
-        if (f.modelUv && modelTexImg) {
+        if (f.modelUv && f.modelImg) {
+          const sx = f.modelScaleX ?? 1;
+          const sy = f.modelScaleY ?? 1;
           drawTexturedQuad(
             ctx,
-            modelTexImg,
-            f.modelUv.x * modelScaleX,
-            f.modelUv.y * modelScaleY,
-            f.modelUv.w * modelScaleX,
-            f.modelUv.h * modelScaleY,
+            f.modelImg,
+            f.modelUv.x * sx,
+            f.modelUv.y * sy,
+            f.modelUv.w * sx,
+            f.modelUv.h * sy,
             f.pts[0],
             f.pts[1],
             f.pts[2],
             f.pts[3]
           );
-        } else if (f.capeFace && capeImg) {
-          const scaleX = capeImg.width / 64;
-          const scaleY = capeImg.height / 32;
+        } else if (f.capeFace && activeCapeImg) {
+          const scaleX = activeCapeImg.width / 64;
+          const scaleY = activeCapeImg.height / 32;
           const sx = (f.capeFace === 'front' ? 1 : 12) * scaleX;
           const sy = 1 * scaleY;
           const sw = 10 * scaleX;
           const sh = 16 * scaleY;
-          drawTexturedQuad(ctx, capeImg, sx, sy, sw, sh, f.pts[0], f.pts[1], f.pts[2], f.pts[3]);
+          drawTexturedQuad(ctx, activeCapeImg, sx, sy, sw, sh, f.pts[0], f.pts[1], f.pts[2], f.pts[3]);
         } else if (f.skinUv && skinImg) {
           drawTexturedQuad(
             ctx,
@@ -954,23 +1053,27 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         ctx.restore();
       }
 
-      // Orbiting Ember Aura Particles when previewing an Aura cosmetic (without a custom .java override)
-      if (!hasJava3dModel && cosmeticCategory === 'aura') {
+      // Orbiting Ember Aura Particles for every equipped Aura cosmetic (without a custom .java override)
+      const auraLayers = parsedLayers.filter((l) => !l.parsedJava && l.category === 'aura');
+      if (auraLayers.length > 0) {
         const pt = (now - start) * 0.0025;
-        for (let i = 0; i < 14; i++) {
-          const angle = pt + (i * Math.PI * 2) / 14;
-          const radius = 11 + Math.sin(pt * 2 + i) * 2.5;
-          const py = -12 + ((i * 2.4 + pt * 5) % 26);
-          const world = rotateCamera(
-            { x: Math.cos(angle) * radius, y: py, z: Math.sin(angle) * radius },
-            pitch,
-            yaw
-          );
-          const proj = project(world, w, h, zoomDist);
-          const size = Math.max(2, 160 / proj.depth);
-          ctx.fillStyle = accent;
-          ctx.globalAlpha = 0.85;
-          ctx.fillRect(proj.x - size / 2, proj.y - size / 2, size, size);
+        for (let lIdx = 0; lIdx < auraLayers.length; lIdx++) {
+          const auraColor = auraLayers[lIdx].color;
+          for (let i = 0; i < 14; i++) {
+            const angle = pt + (i * Math.PI * 2) / 14 + lIdx * 0.4;
+            const radius = 11 + Math.sin(pt * 2 + i) * 2.5;
+            const py = -12 + ((i * 2.4 + pt * 5) % 26);
+            const world = rotateCamera(
+              { x: Math.cos(angle) * radius, y: py, z: Math.sin(angle) * radius },
+              pitch,
+              yaw
+            );
+            const proj = project(world, w, h, zoomDist);
+            const size = Math.max(2, 160 / proj.depth);
+            ctx.fillStyle = auraColor;
+            ctx.globalAlpha = 0.85;
+            ctx.fillRect(proj.x - size / 2, proj.y - size / 2, size, size);
+          }
         }
         ctx.globalAlpha = 1;
       }
@@ -1005,17 +1108,13 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     zoomDist,
     walking,
     showPlayer,
-    capeImg,
-    modelTexImg,
+    isMultiMode,
+    parsedLayers,
+    layerImages,
     skinImg,
     skinSlim,
-    cosmeticCategory,
     cosmeticColor,
-    capeDataUrl,
-    parsedJavaModel,
     hasJava3dModel,
-    javaModelBounds,
-    modelTransform,
     showRigGizmo,
   ]);
 
@@ -1032,7 +1131,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           </div>
         </div>
         <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
-          {hasJava3dModel && (
+          {hasJava3dModel && !isMultiMode && (
             <button
               type="button"
               className={`btn btn-sm ${!showPlayer ? 'btn-primary' : ''}`}
@@ -1151,7 +1250,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         }}
       />
 
-      {hasJava3dModel && parsedJavaModel && (
+      {!isMultiMode && hasJava3dModel && parsedJavaModel && (
         <div className="row-between" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
           <span>
             <code>{parsedJavaModel.className}.java</code> • {parsedJavaModel.bones.length} bones •{' '}
@@ -1159,7 +1258,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           </span>
           <span>
             UV {parsedJavaModel.textureWidth}×{parsedJavaModel.textureHeight}
-            {modelTexImg ? ' • Textured' : ' • No PNG'}
+            {layerImages['single-preview'] ? ' • Textured' : ' • No PNG'}
           </span>
         </div>
       )}

@@ -10,7 +10,7 @@
  */
 (function () {
   const PLUGIN_ID = 'ember_cosmetics';
-  const PLUGIN_VERSION = '1.0.0';
+  const PLUGIN_VERSION = '1.0.1';
   const SCHEMA_VERSION = 1;
   const BRIDGE_BASE_URL = 'http://127.0.0.1:47821';
   const STORAGE_KEY_TOKEN = 'ember_cosmetics_bridge_token';
@@ -201,59 +201,6 @@
       return segs.join('');
     }
 
-    function emitGroup(group, parentVar, parentOrigin) {
-      if (group.export === false) return;
-      const gOrigin = Array.isArray(group.origin) ? group.origin : [0, 0, 0];
-      const gRot = Array.isArray(group.rotation) ? group.rotation : [0, 0, 0];
-
-      const varName = uniqueVar(group.name, 'bone');
-      const boneLabel = String(group.name || varName).replace(/"/g, '');
-
-      // Pivot relative to parent in Minecraft EntityModel coordinates (Y inverted, root at Y=24)
-      const px = gOrigin[0] - parentOrigin[0];
-      const py = parentVar === 'modelPartData' ? 24 - gOrigin[1] : -(gOrigin[1] - parentOrigin[1]);
-      const pz = gOrigin[2] - parentOrigin[2];
-
-      const rx = -degToRad(gRot[0]);
-      const ry = -degToRad(gRot[1]);
-      const rz = degToRad(gRot[2]);
-
-      const directCubes = [];
-      const childGroups = [];
-      for (const child of group.children || []) {
-        if (typeof Group !== 'undefined' && child instanceof Group) {
-          childGroups.push(child);
-        } else if (typeof Cube !== 'undefined' && child instanceof Cube) {
-          directCubes.push(child);
-        }
-      }
-
-      const builderExpr = emitCubeChain(directCubes, gOrigin);
-      const hasRot = Math.abs(rx) > 1e-5 || Math.abs(ry) > 1e-5 || Math.abs(rz) > 1e-5;
-      const transformExpr = hasRot
-        ? `ModelTransform.of(${fmtFloat(px)}, ${fmtFloat(py)}, ${fmtFloat(pz)}, ${fmtFloat(rx)}, ${fmtFloat(ry)}, ${fmtFloat(rz)})`
-        : `ModelTransform.pivot(${fmtFloat(px)}, ${fmtFloat(py)}, ${fmtFloat(pz)})`;
-
-      lines.push(
-        `        ModelPartData ${varName} = ${parentVar}.addChild("${boneLabel}", ${builderExpr}, ${transformExpr});`
-      );
-
-      // Handle cubes that have individual cube-level rotation as child sub-bones so exact rotations persist
-      for (const child of group.children || []) {
-        if (typeof Cube !== 'undefined' && child instanceof Cube && child.export !== false) {
-          // Handled above when unrotated; if rotated at cube level, emit an extra sub-bone
-          const cRot = Array.isArray(child.rotation) ? child.rotation : [0, 0, 0];
-          if (Math.abs(cRot[0]) > 1e-4 || Math.abs(cRot[1]) > 1e-4 || Math.abs(cRot[2]) > 1e-4) {
-            // Note: remove unrotated duplicate? Better: filter rotated cubes out of directCubes below.
-          }
-        }
-      }
-
-      for (const cg of childGroups) {
-        emitGroup(cg, varName, gOrigin);
-      }
-    }
-
     function emitNodeTree(nodes, parentVar, parentOrigin) {
       const rootPlainCubes = [];
       const rootRotatedCubes = [];
@@ -282,6 +229,8 @@
         );
       }
 
+      // Coordinate transform Blockbench (+X, +Y up, +Z back) -> Minecraft ModelPart (+X, +Y down, +Z back):
+      // S = diag(1, -1, 1) => rx_mc = -rx_bb, ry_mc = +ry_bb, rz_mc = -rz_bb (Euler order ZYX preserved).
       for (const cube of rootRotatedCubes) {
         const cOrigin = Array.isArray(cube.origin) ? cube.origin : [0, 0, 0];
         const cRot = Array.isArray(cube.rotation) ? cube.rotation : [0, 0, 0];
@@ -291,7 +240,7 @@
         const pz = cOrigin[2] - parentOrigin[2];
         const builderExpr = emitCubeChain([cube], cOrigin);
         lines.push(
-          `        ModelPartData ${varName} = ${parentVar}.addChild("${varName}", ${builderExpr}, ModelTransform.of(${fmtFloat(px)}, ${fmtFloat(py)}, ${fmtFloat(pz)}, ${fmtFloat(-degToRad(cRot[0]))}, ${fmtFloat(-degToRad(cRot[1]))}, ${fmtFloat(degToRad(cRot[2]))}));`
+          `        ModelPartData ${varName} = ${parentVar}.addChild("${varName}", ${builderExpr}, ModelTransform.of(${fmtFloat(px)}, ${fmtFloat(py)}, ${fmtFloat(pz)}, ${fmtFloat(-degToRad(cRot[0]))}, ${fmtFloat(degToRad(cRot[1]))}, ${fmtFloat(-degToRad(cRot[2]))}));`
         );
       }
 
@@ -312,9 +261,10 @@
       const py = parentVar === 'modelPartData' ? 24 - gOrigin[1] : -(gOrigin[1] - parentOrigin[1]);
       const pz = gOrigin[2] - parentOrigin[2];
 
+      // Blockbench (+Y up) -> Minecraft ModelPart (+Y down): rx=-X, ry=+Y, rz=-Z
       const rx = -degToRad(gRot[0]);
-      const ry = -degToRad(gRot[1]);
-      const rz = degToRad(gRot[2]);
+      const ry = degToRad(gRot[1]);
+      const rz = -degToRad(gRot[2]);
 
       const plainCubes = [];
       const rotatedCubes = [];
@@ -352,7 +302,7 @@
         const cpz = cOrigin[2] - gOrigin[2];
         const cBuilder = emitCubeChain([cube], cOrigin);
         lines.push(
-          `        ModelPartData ${rVar} = ${varName}.addChild("${rVar}", ${cBuilder}, ModelTransform.of(${fmtFloat(cpx)}, ${fmtFloat(cpy)}, ${fmtFloat(cpz)}, ${fmtFloat(-degToRad(cRot[0]))}, ${fmtFloat(-degToRad(cRot[1]))}, ${fmtFloat(degToRad(cRot[2]))}));`
+          `        ModelPartData ${rVar} = ${varName}.addChild("${rVar}", ${cBuilder}, ModelTransform.of(${fmtFloat(cpx)}, ${fmtFloat(cpy)}, ${fmtFloat(cpz)}, ${fmtFloat(-degToRad(cRot[0]))}, ${fmtFloat(degToRad(cRot[1]))}, ${fmtFloat(-degToRad(cRot[2]))}));`
         );
       }
 
@@ -360,9 +310,6 @@
         emitGroupClean(cg, varName, gOrigin);
       }
     }
-
-    // Keep emitGroup unused cleanly removed by routing through emitNodeTree -> emitGroupClean
-    void emitGroup;
 
     const roots = typeof Outliner !== 'undefined' && Array.isArray(Outliner.root) ? Outliner.root : [];
     emitNodeTree(roots, 'modelPartData', [0, 0, 0]);
@@ -475,7 +422,7 @@
         anchor,
         offsetX: 0,
         offsetY: 0,
-        offsetZ: anchor === 'back' ? 2 : 0,
+        offsetZ: 0,
         rotX: 0,
         rotY: 0,
         rotZ: 0,
@@ -591,7 +538,15 @@
       // ignore storage errors
     }
 
-    const defaultName = (typeof Project !== 'undefined' && Project && Project.name) || 'Ember Cosmetic';
+    const isUuidLike = (s) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(s || '').trim());
+    const rootGroupName =
+      typeof Outliner !== 'undefined' && Array.isArray(Outliner.root) && Outliner.root[0] && Outliner.root[0].name
+        ? Outliner.root[0].name
+        : '';
+    const projectName = typeof Project !== 'undefined' && Project && Project.name && !isUuidLike(Project.name)
+      ? Project.name
+      : '';
+    const defaultName = projectName || rootGroupName || 'Ember Cosmetic';
     const warningNote =
       validation.warnings.length > 0
         ? `Warnings (${validation.warnings.length}): ${validation.warnings[0]}`
