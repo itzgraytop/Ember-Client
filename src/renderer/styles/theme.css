@@ -634,6 +634,140 @@ body,
   transform: translateX(18px);
 }
 
+/* Player Cosmetics Store Responsive Workspace */
+.store-page-shell {
+  container-type: inline-size;
+  container-name: store-shell;
+  min-width: 0;
+}
+
+.store-workspace {
+  display: grid;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.store-workspace.has-drawer {
+  grid-template-columns: 196px minmax(0, 1fr) 336px;
+}
+
+.store-preview-drawer {
+  position: sticky;
+  top: 0;
+}
+
+.store-product-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  gap: 12px;
+}
+
+.store-featured-banner {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background:
+    radial-gradient(460px circle at 78% 45%, rgba(220, 38, 38, 0.28), transparent 62%),
+    linear-gradient(105deg, #12090b 0%, #190b0e 52%, #100709 100%);
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(180px, 0.85fr);
+  align-items: center;
+  gap: 18px;
+  padding: 22px 24px;
+}
+
+.store-browse-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.store-browse-item:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.store-browse-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.store-product-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.12s ease;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.store-product-card:hover {
+  border-color: var(--border-strong);
+}
+
+.store-product-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), 0 8px 24px rgba(220, 38, 38, 0.14);
+}
+
+/* Default ~1280px launcher window (~1000px content area): keep 3-column layout with 2-column catalog */
+@container store-shell (max-width: 1160px) {
+  .store-workspace {
+    grid-template-columns: 176px minmax(0, 1fr);
+    gap: 12px;
+  }
+  .store-workspace.has-drawer {
+    grid-template-columns: 176px minmax(0, 1fr) 304px;
+    gap: 12px;
+  }
+}
+
+/* Narrower launcher windows (~980px-1210px, content area < 940px): keep Browse + Catalog side-by-side and dock Preview Drawer full-width cleanly */
+@container store-shell (max-width: 939px) {
+  .store-workspace.has-drawer {
+    grid-template-columns: 180px minmax(0, 1fr);
+  }
+  .store-preview-drawer {
+    grid-column: 1 / -1;
+    position: static;
+  }
+  .store-header-divider {
+    display: none;
+  }
+}
+
+/* Extra narrow / high UI scale (< 700px content area): stack single-column */
+@container store-shell (max-width: 699px) {
+  .store-workspace,
+  .store-workspace.has-drawer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .store-featured-banner {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 18px;
+  }
+}
+
 /* Modals & Drawers */
 .modal-backdrop {
   position: fixed;
