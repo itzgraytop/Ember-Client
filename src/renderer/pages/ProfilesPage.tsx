@@ -3,14 +3,17 @@ import {
   Archive,
   ArrowDown,
   ArrowUp,
+  Clock,
   Copy,
   Edit3,
+  Flame,
   Folder,
   FolderOpen,
   FolderPlus,
   Play,
   Plus,
   RefreshCw,
+  Search,
   Sliders,
   Star,
   Trash2,
@@ -31,6 +34,21 @@ interface ProfilesPageProps {
   onNotify: (msg: string) => void;
 }
 
+function formatLastPlayed(iso: string | null): string {
+  if (!iso) return 'Never played';
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return 'Never played';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} ${hrs === 1 ? 'hour' : 'hours'} ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 30) return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+  return new Date(ms).toLocaleDateString();
+}
+
 export const ProfilesPage: React.FC<ProfilesPageProps> = ({
   profiles,
   folders,
@@ -42,34 +60,56 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
   onNotify,
 }) => {
   const [activeFolderFilter, setActiveFolderFilter] = useState<'all' | 'favorites' | string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showFolderForm, setShowFolderForm] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
   const [editorTarget, setEditorTarget] = useState<Profile | null | undefined>(undefined);
   const [detailTab, setDetailTab] = useState<'content' | 'ingame'>('content');
-  const [newFolderName, setNewFolderName] = useState('');
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [importing, setImporting] = useState(false);
 
   const visibleProfiles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return profiles.filter((p) => {
-      if (activeFolderFilter === 'all') return true;
-      if (activeFolderFilter === 'favorites') return p.favorite;
-      return p.folderId === activeFolderFilter;
+      if (activeFolderFilter === 'favorites' && !p.favorite) return false;
+      if (
+        activeFolderFilter !== 'all' &&
+        activeFolderFilter !== 'favorites' &&
+        p.folderId !== activeFolderFilter
+      ) {
+        return false;
+      }
+      if (
+        q &&
+        !p.name.toLowerCase().includes(q) &&
+        !p.minecraftVersion.toLowerCase().includes(q) &&
+        !p.loader.toLowerCase().includes(q) &&
+        !(p.description || '').toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
     });
-  }, [profiles, activeFolderFilter]);
+  }, [profiles, activeFolderFilter, searchQuery]);
 
   const inspectedProfile =
     profiles.find((p) => p.id === selectedProfileId) ?? visibleProfiles[0] ?? null;
 
+  const pinnedCount = useMemo(() => profiles.filter((p) => p.favorite).length, [profiles]);
+
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newFolderName.trim()) return;
-    await window.ember.folders.create(newFolderName.trim());
+    const trimmed = newFolderName.trim();
+    if (!trimmed) return;
+    await window.ember.folders.create(trimmed);
     setNewFolderName('');
+    setShowFolderForm(false);
     await onRefreshFolders();
-    onNotify(`Created folder "${newFolderName.trim()}".`);
+    onNotify(`Created folder "${trimmed}".`);
   };
 
   const handleDeleteFolder = async (folder: ProfileFolder) => {
-    if (!confirm(`Delete folder "${folder.name}"? Profiles inside will be moved to Root.`)) return;
+    if (!confirm(`Delete folder "${folder.name}"? Profiles inside will be moved to All.`)) return;
     await window.ember.folders.delete(folder.id);
     if (activeFolderFilter === folder.id) setActiveFolderFilter('all');
     await Promise.all([onRefreshFolders(), onRefreshProfiles()]);
@@ -95,7 +135,7 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
   const handleDelete = async (profile: Profile) => {
     if (
       !confirm(
-        `Delete profile "${profile.name}" and its isolated directory? Make a backup first if you want to keep its worlds.`
+        `Delete profile "${profile.name}" and its isolated directory? Export a backup first if you want to keep its worlds.`
       )
     ) {
       return;
@@ -166,391 +206,570 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
     }
   };
 
+  const activeFolderObj = folders.find((f) => f.id === activeFolderFilter) ?? null;
+
   return (
-    <div className="stack" style={{ gap: 16 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="ec-page">
+      {/* Header Row */}
+      <div className="ec-page-header">
         <div>
-          <h1 className="page-title">Profiles & Modpacks</h1>
-          <p className="page-subtitle">
-            Each profile keeps its own isolated game directory, mods, configs, worlds, and Ember Client HUD layout.
+          <h1 className="ec-page-title">Profiles</h1>
+          <p className="ec-page-subtitle">
+            Manage isolated Minecraft instances, modpacks, backups, and per-profile Ember HUD layouts.
           </p>
         </div>
-        <div className="row" style={{ flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-sm" disabled={importing} onClick={() => void handleImportArchive()}>
-            <Upload size={14} /> {importing ? 'Importing...' : 'Import .mrpack / .zip'}
+
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="ec-btn ec-btn-sm"
+            onClick={() => setShowFolderForm((v) => !v)}
+          >
+            <FolderPlus size={14} aria-hidden="true" /> New Folder
           </button>
-          <button type="button" className="btn btn-sm" disabled={importing} onClick={() => void handleImportFolder()}>
-            <FolderOpen size={14} /> Import Folder
+          <button
+            type="button"
+            className="ec-btn ec-btn-sm"
+            disabled={importing}
+            onClick={() => void handleImportArchive()}
+          >
+            <Upload size={14} aria-hidden="true" />
+            {importing ? 'Importing...' : 'Import .mrpack / .zip'}
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => setEditorTarget(null)}>
-            <Plus size={15} /> New Profile
+          <button
+            type="button"
+            className="ec-btn ec-btn-sm"
+            disabled={importing}
+            onClick={() => void handleImportFolder()}
+          >
+            <FolderOpen size={14} aria-hidden="true" /> Import Folder
+          </button>
+          <button
+            type="button"
+            className="ec-btn ec-btn-play"
+            onClick={() => setEditorTarget(null)}
+          >
+            <Plus size={15} aria-hidden="true" /> New Profile
           </button>
         </div>
       </div>
 
-      {/* Main Split: Folder + List on Left, Selected Profile Details on Right */}
-      <div style={{ display: 'grid', gridTemplateColumns: '210px 1fr', gap: 16, alignItems: 'start' }}>
-        {/* Folders Column */}
-        <aside className="card stack" style={{ gap: 8, padding: 12 }}>
-          <span className="field-label" style={{ marginBottom: 2 }}>
-            Organization
-          </span>
+      {/* Inline New Folder Form */}
+      {showFolderForm && (
+        <form
+          onSubmit={handleCreateFolder}
+          className="ec-panel row"
+          style={{ padding: '12px 14px', gap: 10, flexWrap: 'wrap' }}
+        >
+          <Folder size={16} color="var(--accent-hover)" aria-hidden="true" />
+          <input
+            className="input"
+            style={{ flex: '1 1 220px', maxWidth: 320 }}
+            placeholder="Folder name (e.g. PvP, SMP, Modpacks)..."
+            value={newFolderName}
+            onChange={(e) => setNewFolderName(e.target.value)}
+            autoFocus
+          />
+          <button type="submit" className="ec-btn ec-btn-sm ec-btn-primary">
+            Create Folder
+          </button>
           <button
             type="button"
-            className={`nav-item ${activeFolderFilter === 'all' ? 'active' : ''}`}
+            className="ec-btn ec-btn-sm"
+            onClick={() => {
+              setShowFolderForm(false);
+              setNewFolderName('');
+            }}
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+
+      {/* Filter Tabs + Search Row */}
+      <div className="row-between" style={{ gap: 12, flexWrap: 'wrap' }}>
+        <div className="ec-tabs" role="tablist" aria-label="Filter profiles">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeFolderFilter === 'all'}
+            className={`ec-tab ${activeFolderFilter === 'all' ? 'active' : ''}`}
             onClick={() => setActiveFolderFilter('all')}
           >
-            <Folder size={15} /> All Profiles ({profiles.length})
+            All <span className="ec-tab-count">{profiles.length}</span>
           </button>
           <button
             type="button"
-            className={`nav-item ${activeFolderFilter === 'favorites' ? 'active' : ''}`}
+            role="tab"
+            aria-selected={activeFolderFilter === 'favorites'}
+            className={`ec-tab ${activeFolderFilter === 'favorites' ? 'active' : ''}`}
             onClick={() => setActiveFolderFilter('favorites')}
           >
-            <Star size={15} /> Favorites ({profiles.filter((p) => p.favorite).length})
+            Pinned <span className="ec-tab-count">{pinnedCount}</span>
           </button>
-
-          {folders.map((folder) => (
-            <div key={folder.id} className="row" style={{ gap: 4 }}>
+          {folders.map((folder) => {
+            const count = profiles.filter((p) => p.folderId === folder.id).length;
+            const active = activeFolderFilter === folder.id;
+            return (
               <button
+                key={folder.id}
                 type="button"
-                className={`nav-item ${activeFolderFilter === folder.id ? 'active' : ''}`}
-                style={{ flex: 1 }}
+                role="tab"
+                aria-selected={active}
+                className={`ec-tab ${active ? 'active' : ''}`}
                 onClick={() => setActiveFolderFilter(folder.id)}
               >
-                <Folder size={15} />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {folder.name}
-                </span>
+                <Folder size={13} aria-hidden="true" />
+                <span>{folder.name}</span>
+                <span className="ec-tab-count">{count}</span>
               </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                title={`Delete folder ${folder.name}`}
-                onClick={() => void handleDeleteFolder(folder)}
-                style={{ padding: '6px 7px' }}
-              >
-                <Trash2 size={12} />
-              </button>
-            </div>
-          ))}
+            );
+          })}
+        </div>
 
-          <form onSubmit={handleCreateFolder} className="row" style={{ gap: 5, marginTop: 6 }}>
-            <input
-              className="input"
-              placeholder="New folder..."
-              value={newFolderName}
-              onChange={(e) => setNewFolderName(e.target.value)}
-              style={{ padding: '6px 8px', fontSize: 12 }}
-            />
-            <button type="submit" className="btn btn-sm" title="Create folder" aria-label="Create folder">
-              <FolderPlus size={14} />
+        <div className="row" style={{ gap: 8, flex: '1 1 220px', justifyContent: 'flex-end' }}>
+          {activeFolderObj && (
+            <button
+              type="button"
+              className="ec-btn ec-btn-sm ec-btn-danger"
+              onClick={() => void handleDeleteFolder(activeFolderObj)}
+              title={`Delete folder ${activeFolderObj.name}`}
+            >
+              <Trash2 size={13} aria-hidden="true" /> Delete Folder
             </button>
-          </form>
-        </aside>
+          )}
+          <div className="ec-search-wrap" style={{ flex: '1 1 200px', maxWidth: 320 }}>
+            <Search size={14} className="ec-search-icon" aria-hidden="true" />
+            <input
+              className="ec-search-input"
+              aria-label="Search profiles"
+              placeholder="Search profiles..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+          </div>
+        </div>
+      </div>
 
-        {/* Profiles Grid + Inspector */}
-        <div className="stack">
-          <div className="grid-2">
-            {visibleProfiles.map((profile, idx) => {
-              const selected = inspectedProfile?.id === profile.id;
-              const activeMods = profile.installedContent.filter(
-                (i) => i.contentType === 'mod' && i.enabled
-              ).length;
+      {/* Profiles Grid */}
+      {visibleProfiles.length === 0 ? (
+        <div className="ec-panel stack" style={{ alignItems: 'center', padding: '40px 20px', gap: 10 }}>
+          <div style={{ fontWeight: 700, fontSize: 15 }}>No profiles match this view</div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+            {searchQuery
+              ? 'Try clearing your search query or switching to All profiles.'
+              : 'Create a new Minecraft profile or import an existing modpack.'}
+          </div>
+          <div className="row" style={{ gap: 8, marginTop: 4 }}>
+            {searchQuery && (
+              <button type="button" className="ec-btn ec-btn-sm" onClick={() => setSearchQuery('')}>
+                Clear Search
+              </button>
+            )}
+            <button
+              type="button"
+              className="ec-btn ec-btn-sm ec-btn-play"
+              onClick={() => setEditorTarget(null)}
+            >
+              <Plus size={14} aria-hidden="true" /> Create Profile
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="ec-profiles-grid">
+          {visibleProfiles.map((profile, idx) => {
+            const selected = inspectedProfile?.id === profile.id;
+            const activeMods = profile.installedContent.filter(
+              (i) => i.contentType === 'mod' && i.enabled
+            ).length;
 
-              return (
+            return (
+              <article
+                key={profile.id}
+                className={`ec-profile-card ${selected ? 'is-selected' : ''}`}
+              >
+                {/* Banner Strip */}
                 <div
-                  key={profile.id}
-                  className="card"
+                  onClick={() => onSelectProfile(profile.id)}
                   style={{
-                    padding: 0,
-                    overflow: 'hidden',
-                    borderColor: selected ? 'var(--accent)' : 'var(--border-color)',
-                    boxShadow: selected ? '0 0 0 1px var(--accent)' : 'none',
+                    height: 82,
+                    cursor: 'pointer',
+                    position: 'relative',
+                    padding: '10px 12px',
+                    background: profile.bannerDataUrl
+                      ? `linear-gradient(180deg, rgba(10,9,11,0.18) 0%, rgba(16,12,14,0.92) 100%), url(${profile.bannerDataUrl}) center/cover`
+                      : 'linear-gradient(135deg, #270e13 0%, #161114 60%, #0f0d10 100%)',
+                    borderBottom: '1px solid var(--ec-border-subtle)',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
                   }}
                 >
                   <div
-                    onClick={() => onSelectProfile(profile.id)}
                     style={{
-                      cursor: 'pointer',
-                      padding: '12px 14px',
-                      background: profile.bannerDataUrl
-                        ? `linear-gradient(90deg, rgba(12,7,8,0.88), rgba(12,7,8,0.55)), url(${profile.bannerDataUrl}) center/cover`
-                        : 'linear-gradient(135deg, #210d10 0%, var(--bg-surface) 100%)',
-                      borderBottom: '1px solid var(--border-color)',
+                      width: 40,
+                      height: 40,
+                      borderRadius: 9,
+                      background: 'rgba(12, 10, 12, 0.85)',
+                      border: '1px solid var(--ec-border-default)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      overflow: 'hidden',
                     }}
                   >
-                    <div className="row-between">
-                      <div className="row" style={{ minWidth: 0 }}>
-                        {profile.iconDataUrl && (
-                          <img
-                            src={profile.iconDataUrl}
-                            alt=""
-                            style={{ width: 34, height: 34, borderRadius: 6, objectFit: 'cover' }}
-                          />
-                        )}
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 700, fontSize: 14.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {profile.name}
-                          </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                            MC {profile.minecraftVersion} •{' '}
-                            <span style={{ textTransform: 'capitalize' }}>{profile.loader}</span>
-                            {profile.loaderVersion ? ` ${profile.loaderVersion}` : ''} • Java {profile.requiredJavaMajor}+
-                          </div>
-                        </div>
-                      </div>
+                    {profile.iconDataUrl ? (
+                      <img
+                        src={profile.iconDataUrl}
+                        alt=""
+                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                      />
+                    ) : (
+                      <Flame size={19} color="var(--accent-hover)" aria-hidden="true" />
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="ec-btn ec-btn-icon"
+                    title={profile.favorite ? 'Unpin profile' : 'Pin profile'}
+                    aria-label={profile.favorite ? `Unpin ${profile.name}` : `Pin ${profile.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void window.ember.profiles
+                        .update({ id: profile.id, favorite: !profile.favorite })
+                        .then(onRefreshProfiles);
+                    }}
+                    style={{
+                      background: 'rgba(12, 10, 12, 0.72)',
+                      borderColor: profile.favorite
+                        ? 'rgba(245, 158, 11, 0.55)'
+                        : 'var(--ec-border-default)',
+                    }}
+                  >
+                    <Star
+                      size={14}
+                      fill={profile.favorite ? '#f59e0b' : 'none'}
+                      color={profile.favorite ? '#f59e0b' : 'currentColor'}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+
+                {/* Card Body */}
+                <div
+                  style={{ padding: '13px 14px 14px', flex: 1 }}
+                  className="stack"
+                  onClick={() => onSelectProfile(profile.id)}
+                >
+                  <div style={{ cursor: 'pointer' }}>
+                    <div
+                      style={{
+                        fontWeight: 700,
+                        fontSize: 15.5,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {profile.name}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 3 }}>
+                      <span style={{ textTransform: 'capitalize' }}>{profile.loader}</span>{' '}
+                      {profile.minecraftVersion}
+                      {profile.loaderVersion ? ` (${profile.loaderVersion})` : ''} • {activeMods}{' '}
+                      mods
+                    </div>
+                  </div>
+
+                  {profile.description && (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: 'var(--text-muted)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {profile.description}
+                    </div>
+                  )}
+
+                  {/* Primary Green Play + Edit Row */}
+                  <div className="row" style={{ gap: 8, marginTop: 'auto', paddingTop: 4 }}>
+                    <button
+                      type="button"
+                      className="ec-btn ec-btn-play"
+                      style={{ flex: 1 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onLaunchProfile(profile.id);
+                      }}
+                    >
+                      <Play size={14} fill="currentColor" aria-hidden="true" />
+                      Play now
+                    </button>
+                    <button
+                      type="button"
+                      className="ec-btn ec-btn-icon"
+                      title="Edit profile settings"
+                      aria-label={`Edit ${profile.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditorTarget(profile);
+                      }}
+                    >
+                      <Edit3 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {/* Footer Metadata + Secondary Actions */}
+                  <div
+                    className="row-between"
+                    style={{
+                      paddingTop: 8,
+                      borderTop: '1px solid var(--ec-border-subtle)',
+                      gap: 6,
+                    }}
+                  >
+                    <span
+                      className="row"
+                      style={{ gap: 4, fontSize: 11.5, color: 'var(--text-muted)' }}
+                    >
+                      <Clock size={11} aria-hidden="true" />
+                      {formatLastPlayed(profile.lastPlayedAt)}
+                    </span>
+
+                    <div className="row" style={{ gap: 4 }}>
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        title="Toggle favorite"
+                        className="ec-btn ec-btn-sm"
+                        style={{ padding: '4px 6px' }}
+                        title="Duplicate profile"
+                        aria-label={`Duplicate ${profile.name}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void window.ember.profiles
-                            .update({ id: profile.id, favorite: !profile.favorite })
-                            .then(onRefreshProfiles);
+                          void handleDuplicate(profile);
                         }}
                       >
-                        <Star
-                          size={13}
-                          fill={profile.favorite ? '#f59e0b' : 'none'}
-                          color={profile.favorite ? '#f59e0b' : 'currentColor'}
-                        />
+                        <Copy size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="ec-btn ec-btn-sm"
+                        style={{ padding: '4px 6px' }}
+                        title="Export / Backup .zip"
+                        aria-label={`Backup ${profile.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleBackup(profile);
+                        }}
+                      >
+                        <Archive size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="ec-btn ec-btn-sm"
+                        style={{ padding: '4px 6px' }}
+                        title="Move up"
+                        aria-label={`Move ${profile.name} up`}
+                        disabled={idx === 0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMoveProfileOrder(profile.id, -1);
+                        }}
+                      >
+                        <ArrowUp size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="ec-btn ec-btn-sm"
+                        style={{ padding: '4px 6px' }}
+                        title="Move down"
+                        aria-label={`Move ${profile.name} down`}
+                        disabled={idx === visibleProfiles.length - 1}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleMoveProfileOrder(profile.id, 1);
+                        }}
+                      >
+                        <ArrowDown size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="ec-btn ec-btn-sm ec-btn-danger"
+                        style={{ padding: '4px 6px' }}
+                        title="Delete profile"
+                        aria-label={`Delete ${profile.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDelete(profile);
+                        }}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
                       </button>
                     </div>
                   </div>
-
-                  <div style={{ padding: '10px 14px' }} className="stack">
-                    {profile.description && (
-                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                        {profile.description}
-                      </div>
-                    )}
-
-                    <div className="row-between" style={{ flexWrap: 'wrap', gap: 6 }}>
-                      <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
-                        <span className="badge">{activeMods} mods</span>
-                        <span className="badge">{profile.isolated ? 'Isolated' : 'Shared'}</span>
-                      </div>
-
-                      <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          onClick={() => onLaunchProfile(profile.id)}
-                        >
-                          <Play size={12} fill="currentColor" /> Play
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          title="Edit profile"
-                          onClick={() => setEditorTarget(profile)}
-                        >
-                          <Edit3 size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          title="Duplicate profile"
-                          onClick={() => void handleDuplicate(profile)}
-                        >
-                          <Copy size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          title="Export / Backup .zip"
-                          onClick={() => void handleBackup(profile)}
-                        >
-                          <Archive size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          title="Move up"
-                          disabled={idx === 0}
-                          onClick={() => void handleMoveProfileOrder(profile.id, -1)}
-                        >
-                          <ArrowUp size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          title="Move down"
-                          disabled={idx === visibleProfiles.length - 1}
-                          onClick={() => void handleMoveProfileOrder(profile.id, 1)}
-                        >
-                          <ArrowDown size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          title="Delete profile"
-                          onClick={() => void handleDelete(profile)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
                 </div>
-              );
-            })}
-          </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
 
-          {visibleProfiles.length === 0 && (
-            <div className="card" style={{ textAlign: 'center', padding: 32 }}>
-              <div style={{ color: 'var(--text-secondary)', marginBottom: 10 }}>
-                No profiles in this view yet.
+      {/* Selected Profile Inspector */}
+      {inspectedProfile && (
+        <section className="ec-panel stack" style={{ gap: 14 }} aria-label="Selected Profile Details">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: 12 }}>
+            <div>
+              <div className="ec-section-title" style={{ marginBottom: 3 }}>
+                Selected Instance
               </div>
-              <button type="button" className="btn btn-primary" onClick={() => setEditorTarget(null)}>
-                <Plus size={15} /> Create Your First Profile
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>{inspectedProfile.name}</h2>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
+                <code>{inspectedProfile.gameDirectory}</code>
+              </div>
+            </div>
+
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <div className="ec-tabs">
+                <button
+                  type="button"
+                  className={`ec-tab ${detailTab === 'content' ? 'active' : ''}`}
+                  onClick={() => setDetailTab('content')}
+                >
+                  Installed Content
+                  <span className="ec-tab-count">{inspectedProfile.installedContent.length}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`ec-tab ${detailTab === 'ingame' ? 'active' : ''}`}
+                  onClick={() => setDetailTab('ingame')}
+                >
+                  <Sliders size={13} aria-hidden="true" />
+                  Ember HUD & Modules
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="ec-btn ec-btn-sm"
+                onClick={() => void window.ember.system.openPath(inspectedProfile.gameDirectory)}
+              >
+                <FolderOpen size={13} aria-hidden="true" /> Open Folder
               </button>
             </div>
-          )}
+          </div>
 
-          {/* Selected Profile Inspector: Installed Mods & In-Game Client Editor */}
-          {inspectedProfile && (
-            <div className="card stack" style={{ gap: 14 }}>
-              <div className="row-between" style={{ flexWrap: 'wrap' }}>
-                <div>
-                  <h2 style={{ margin: 0, fontSize: 17 }}>Inspecting: {inspectedProfile.name}</h2>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    Directory: <code>{inspectedProfile.gameDirectory}</code>
-                  </div>
-                </div>
-                <div className="row">
-                  <div className="tabs">
-                    <button
-                      type="button"
-                      className={`tab-btn ${detailTab === 'content' ? 'active' : ''}`}
-                      onClick={() => setDetailTab('content')}
-                    >
-                      Installed Mods & Packs ({inspectedProfile.installedContent.length})
-                    </button>
-                    <button
-                      type="button"
-                      className={`tab-btn ${detailTab === 'ingame' ? 'active' : ''}`}
-                      onClick={() => setDetailTab('ingame')}
-                    >
-                      <Sliders size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
-                      In-Game Ember HUD & Modules
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void window.ember.system.openPath(inspectedProfile.gameDirectory)}
-                  >
-                    <FolderOpen size={13} /> Open Folder
-                  </button>
-                </div>
+          {detailTab === 'content' ? (
+            <div className="stack" style={{ gap: 10 }}>
+              <div className="row-between" style={{ flexWrap: 'wrap', gap: 8 }}>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                  Toggle, update, or remove installed mods, resource packs, shaders, and datapacks.
+                </span>
+                <button
+                  type="button"
+                  className="ec-btn ec-btn-sm"
+                  disabled={checkingUpdates}
+                  onClick={() => void handleCheckUpdates(inspectedProfile.id)}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  {checkingUpdates ? 'Checking...' : 'Check for Updates'}
+                </button>
               </div>
 
-              {detailTab === 'content' ? (
-                <div className="stack" style={{ gap: 10 }}>
-                  <div className="row-between">
-                    <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                      Toggle, update, or remove installed mods, resource packs, shaders, and datapacks.
-                    </span>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={checkingUpdates}
-                      onClick={() => void handleCheckUpdates(inspectedProfile.id)}
-                    >
-                      <RefreshCw size={13} /> {checkingUpdates ? 'Checking...' : 'Check for Updates'}
-                    </button>
-                  </div>
-
-                  {inspectedProfile.installedContent.length === 0 ? (
-                    <div className="banner">
-                      No mods or packs installed in this profile yet. Open the Mods & Modpacks tab to install compatible content from Modrinth or CurseForge.
-                    </div>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {inspectedProfile.installedContent.map((item) => (
-                        <div
-                          key={item.id}
-                          className="card-elevated row-between"
-                          style={{ padding: '9px 12px', opacity: item.enabled ? 1 : 0.62 }}
-                        >
-                          <div style={{ minWidth: 0 }}>
-                            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                              <strong style={{ fontSize: 13 }}>{item.name}</strong>
-                              <span className="badge">{item.contentType}</span>
-                              {item.provider && <span className="badge">{item.provider}</span>}
-                              {!item.enabled && <span className="badge badge-warning">Disabled</span>}
-                              {item.updateAvailable && (
-                                <span className="badge badge-accent">
-                                  Update: {item.latestVersionNumber}
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                              <code>{item.fileName}</code>
-                              {item.versionNumber ? ` • v${item.versionNumber}` : ''}
-                            </div>
-                          </div>
-
-                          <div className="row" style={{ gap: 6 }}>
-                            {item.updateAvailable && (
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-primary"
-                                onClick={async () => {
-                                  await window.ember.profiles.updateContentItem(
-                                    inspectedProfile.id,
-                                    item.id
-                                  );
-                                  await onRefreshProfiles();
-                                  onNotify(`Updated ${item.name}.`);
-                                }}
-                              >
-                                Update
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              onClick={async () => {
-                                await window.ember.profiles.toggleContent(
-                                  inspectedProfile.id,
-                                  item.id
-                                );
-                                await onRefreshProfiles();
-                              }}
-                            >
-                              {item.enabled ? 'Disable' : 'Enable'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-danger"
-                              onClick={async () => {
-                                await window.ember.profiles.removeContent(
-                                  inspectedProfile.id,
-                                  item.id
-                                );
-                                await onRefreshProfiles();
-                                onNotify(`Removed ${item.name}.`);
-                              }}
-                            >
-                              Remove
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+              {inspectedProfile.installedContent.length === 0 ? (
+                <div className="banner">
+                  No mods or packs installed in this profile yet. Open <strong>Mods & Modpacks</strong>{' '}
+                  to install compatible content from Modrinth or CurseForge.
                 </div>
               ) : (
-                <InGameConfigPanel profile={inspectedProfile} onNotify={onNotify} />
+                <div className="stack" style={{ gap: 6 }}>
+                  {inspectedProfile.installedContent.map((item) => (
+                    <div
+                      key={item.id}
+                      className="ec-surface row-between"
+                      style={{
+                        padding: '10px 13px',
+                        opacity: item.enabled ? 1 : 0.6,
+                        flexWrap: 'wrap',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                          <strong style={{ fontSize: 13 }}>{item.name}</strong>
+                          <span className="badge">{item.contentType}</span>
+                          {item.provider && <span className="badge">{item.provider}</span>}
+                          {!item.enabled && <span className="badge badge-warning">Disabled</span>}
+                          {item.updateAvailable && (
+                            <span className="badge badge-accent">
+                              Update: {item.latestVersionNumber}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                          <code>{item.fileName}</code>
+                          {item.versionNumber ? ` • v${item.versionNumber}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="row" style={{ gap: 6 }}>
+                        {item.updateAvailable && (
+                          <button
+                            type="button"
+                            className="ec-btn ec-btn-sm ec-btn-play"
+                            onClick={async () => {
+                              await window.ember.profiles.updateContentItem(
+                                inspectedProfile.id,
+                                item.id
+                              );
+                              await onRefreshProfiles();
+                              onNotify(`Updated ${item.name}.`);
+                            }}
+                          >
+                            Update
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="ec-btn ec-btn-sm"
+                          onClick={async () => {
+                            await window.ember.profiles.toggleContent(
+                              inspectedProfile.id,
+                              item.id
+                            );
+                            await onRefreshProfiles();
+                          }}
+                        >
+                          {item.enabled ? 'Disable' : 'Enable'}
+                        </button>
+                        <button
+                          type="button"
+                          className="ec-btn ec-btn-sm ec-btn-danger"
+                          onClick={async () => {
+                            await window.ember.profiles.removeContent(
+                              inspectedProfile.id,
+                              item.id
+                            );
+                            await onRefreshProfiles();
+                            onNotify(`Removed ${item.name}.`);
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
+          ) : (
+            <InGameConfigPanel profile={inspectedProfile} onNotify={onNotify} />
           )}
-        </div>
-      </div>
+        </section>
+      )}
 
       {editorTarget !== undefined && (
         <ProfileEditorModal

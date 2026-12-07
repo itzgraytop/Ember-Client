@@ -2,17 +2,21 @@ import React, { useEffect, useState } from 'react';
 import {
   Box,
   Boxes,
-  Crown,
+  Check,
   Download,
   ExternalLink,
   Home,
   KeyRound,
   Layers,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Play,
   Settings as SettingsIcon,
   Shield,
   ShoppingBag,
   Sparkles,
+  Square,
   Tag,
   UserCircle2,
   X,
@@ -70,30 +74,63 @@ function applyAppearanceToDom(appearance: AppearanceSettings): void {
   root.dataset.reducedEffects = String(appearance.reducedEffects);
 }
 
-const CLIENT_JAVA_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ReactNode }> = [
-  { id: 'home', label: 'Home / Play', icon: <Home size={16} /> },
-  { id: 'profiles', label: 'Profiles', icon: <Layers size={16} /> },
-  { id: 'mods', label: 'Mods & Modpacks', icon: <Boxes size={16} /> },
-  { id: 'store', label: 'Store', icon: <ShoppingBag size={16} /> },
-  { id: 'locker', label: 'My Locker', icon: <Sparkles size={16} /> },
-  { id: 'social', label: 'Social', icon: <MessageSquare size={16} /> },
-  { id: 'settings', label: 'Settings', icon: <SettingsIcon size={16} /> },
-  { id: 'accounts', label: 'Accounts', icon: <UserCircle2 size={16} /> },
+interface NavGroup {
+  label: string;
+  items: Array<{ id: NavSection; label: string; icon: React.ReactNode }>;
+}
+
+const CLIENT_JAVA_NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Play',
+    items: [
+      { id: 'home', label: 'Home / Play', icon: <Home size={16} aria-hidden="true" /> },
+      { id: 'profiles', label: 'Profiles', icon: <Layers size={16} aria-hidden="true" /> },
+      { id: 'mods', label: 'Mods & Modpacks', icon: <Boxes size={16} aria-hidden="true" /> },
+    ],
+  },
+  {
+    label: 'Cosmetics',
+    items: [
+      { id: 'store', label: 'Store', icon: <ShoppingBag size={16} aria-hidden="true" /> },
+      { id: 'locker', label: 'My Locker', icon: <Sparkles size={16} aria-hidden="true" /> },
+    ],
+  },
+  {
+    label: 'Community & App',
+    items: [
+      { id: 'social', label: 'Social', icon: <MessageSquare size={16} aria-hidden="true" /> },
+      { id: 'accounts', label: 'Accounts', icon: <UserCircle2 size={16} aria-hidden="true" /> },
+      { id: 'settings', label: 'Settings', icon: <SettingsIcon size={16} aria-hidden="true" /> },
+    ],
+  },
 ];
 
-const CLIENT_BEDROCK_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ReactNode }> = [
-  { id: 'home', label: 'Bedrock / Play', icon: <Home size={16} /> },
-  { id: 'store', label: 'Store', icon: <ShoppingBag size={16} /> },
-  { id: 'locker', label: 'My Locker', icon: <Sparkles size={16} /> },
-  { id: 'social', label: 'Social', icon: <MessageSquare size={16} /> },
-  { id: 'settings', label: 'Settings', icon: <SettingsIcon size={16} /> },
-  { id: 'accounts', label: 'Accounts', icon: <UserCircle2 size={16} /> },
+const CLIENT_BEDROCK_NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Play',
+    items: [{ id: 'home', label: 'Bedrock / Play', icon: <Home size={16} aria-hidden="true" /> }],
+  },
+  {
+    label: 'Cosmetics',
+    items: [
+      { id: 'store', label: 'Store', icon: <ShoppingBag size={16} aria-hidden="true" /> },
+      { id: 'locker', label: 'My Locker', icon: <Sparkles size={16} aria-hidden="true" /> },
+    ],
+  },
+  {
+    label: 'Community & App',
+    items: [
+      { id: 'social', label: 'Social', icon: <MessageSquare size={16} aria-hidden="true" /> },
+      { id: 'accounts', label: 'Accounts', icon: <UserCircle2 size={16} aria-hidden="true" /> },
+      { id: 'settings', label: 'Settings', icon: <SettingsIcon size={16} aria-hidden="true" /> },
+    ],
+  },
 ];
 
 const OWNER_STUDIO_NAV_ITEMS: Array<{ id: NavSection; label: string; icon: React.ReactNode }> = [
-  { id: 'studio', label: 'Cosmetic Shop', icon: <Tag size={16} /> },
-  { id: 'models', label: 'Blockbench Models', icon: <Box size={16} /> },
-  { id: 'capes', label: 'Direct Capes', icon: <Shield size={16} /> },
+  { id: 'studio', label: 'Cosmetic Shop', icon: <Tag size={16} aria-hidden="true" /> },
+  { id: 'models', label: 'Blockbench Models', icon: <Box size={16} aria-hidden="true" /> },
+  { id: 'capes', label: 'Direct Capes', icon: <Shield size={16} aria-hidden="true" /> },
 ];
 
 function detectInitialMode(): AppMode {
@@ -128,6 +165,7 @@ export default function App() {
   const [updateStatus, setUpdateStatus] = useState<AutoUpdateStatus | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updatingApp, setUpdatingApp] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -298,8 +336,18 @@ export default function App() {
     }
   };
 
-  const navItems =
-    activeEdition === 'bedrock' ? CLIENT_BEDROCK_NAV_ITEMS : CLIENT_JAVA_NAV_ITEMS;
+  const navGroups =
+    activeEdition === 'bedrock' ? CLIENT_BEDROCK_NAV_GROUPS : CLIENT_JAVA_NAV_GROUPS;
+
+  const isSelectedProfileRunning = Boolean(
+    selectedProfile && runningIds.includes(selectedProfile.id)
+  );
+  const isSelectedProfileLaunching = Boolean(
+    selectedProfile &&
+      launchProgress &&
+      launchProgress.profileId === selectedProfile.id &&
+      !['exited', 'crashed', 'error', 'running'].includes(launchProgress.stage)
+  );
 
   return (
     <div className="app-shell">
@@ -308,6 +356,7 @@ export default function App() {
       <TitleBar
         appMode={appMode}
         activeEdition={activeEdition}
+        appVersion={systemInfo?.appVersion}
         logoDataUrl={logoDataUrl}
         isMaximized={isMaximized}
         appearanceOpen={appearanceOpen}
@@ -326,100 +375,151 @@ export default function App() {
       )}
 
       <div className="app-body">
-        <nav className="sidebar" aria-label="Main Navigation">
-          {appMode === 'client' && (
-            <div style={{ marginBottom: 8 }}>
-              <div
+        <nav
+          className={`ec-sidebar ${sidebarCollapsed ? 'is-collapsed' : ''}`}
+          aria-label="Main Navigation"
+        >
+          <div className="ec-sidebar-top">
+            {!sidebarCollapsed && (
+              <span
                 style={{
                   fontSize: 10.5,
                   fontWeight: 700,
                   textTransform: 'uppercase',
-                  letterSpacing: '0.07em',
+                  letterSpacing: '0.08em',
                   color: 'var(--text-muted)',
-                  marginBottom: 5,
-                  paddingLeft: 2,
+                  paddingLeft: 6,
                 }}
               >
-                Minecraft Edition
-              </div>
-              <div className="tabs" style={{ width: '100%' }}>
+                Edition
+              </span>
+            )}
+            <button
+              type="button"
+              className="ec-collapse-btn"
+              onClick={() => setSidebarCollapsed((v) => !v)}
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              aria-label={sidebarCollapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar'}
+              aria-expanded={!sidebarCollapsed}
+              style={sidebarCollapsed ? { margin: '0 auto' } : undefined}
+            >
+              {sidebarCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
+            </button>
+          </div>
+
+          {appMode === 'client' && (
+            <div style={{ marginBottom: 4 }}>
+              {sidebarCollapsed ? (
                 <button
                   type="button"
-                  className={`tab-btn ${activeEdition === 'java' ? 'active' : ''}`}
-                  style={{ flex: 1, padding: '6px 8px' }}
-                  onClick={() => handleSwitchEdition('java')}
+                  className="ec-edition-compact-btn"
+                  onClick={() =>
+                    handleSwitchEdition(activeEdition === 'java' ? 'bedrock' : 'java')
+                  }
+                  title={`Active: ${activeEdition === 'java' ? 'Java' : 'Bedrock'} Edition — Click to switch`}
+                  aria-label={`Switch Minecraft edition (currently ${activeEdition})`}
                 >
-                  Java
+                  {activeEdition === 'java' ? 'JAVA' : 'BEDR'}
                 </button>
-                <button
-                  type="button"
-                  className={`tab-btn ${activeEdition === 'bedrock' ? 'active' : ''}`}
-                  style={{ flex: 1, padding: '6px 8px' }}
-                  onClick={() => handleSwitchEdition('bedrock')}
-                >
-                  Bedrock
-                </button>
-              </div>
+              ) : (
+                <div className="ec-edition-switch" role="group" aria-label="Minecraft Edition">
+                  <button
+                    type="button"
+                    className={`ec-edition-btn ${activeEdition === 'java' ? 'active' : ''}`}
+                    onClick={() => handleSwitchEdition('java')}
+                    aria-pressed={activeEdition === 'java'}
+                  >
+                    <span>Java</span>
+                    {activeEdition === 'java' && <Check size={12} aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
+                    className={`ec-edition-btn ${activeEdition === 'bedrock' ? 'active' : ''}`}
+                    onClick={() => handleSwitchEdition('bedrock')}
+                    aria-pressed={activeEdition === 'bedrock'}
+                  >
+                    <span>Bedrock</span>
+                    {activeEdition === 'bedrock' && <Check size={12} aria-hidden="true" />}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${nav === item.id ? 'active' : ''}`}
-              onClick={() => setNav(item.id)}
-              aria-current={nav === item.id ? 'page' : undefined}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
+          {navGroups.map((group, gIdx) => (
+            <div key={group.label} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {gIdx > 0 && sidebarCollapsed && <div className="ec-sidebar-divider" />}
+              <div className="ec-sidebar-group-label">{group.label}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`ec-nav-btn ${nav === item.id ? 'active' : ''}`}
+                  onClick={() => setNav(item.id)}
+                  title={item.label}
+                  aria-label={item.label}
+                  aria-current={nav === item.id ? 'page' : undefined}
+                >
+                  {item.icon}
+                  <span className="ec-hide-collapsed">{item.label}</span>
+                </button>
+              ))}
+            </div>
           ))}
 
-          <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border-color)' }}>
+          {/* Owner Studio section — preserved untouched in behavior and navigation */}
+          <div className="ec-sidebar-divider" />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <div
-              style={{
-                fontSize: 10,
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.08em',
-                color: 'var(--accent-hover)',
-                marginBottom: 5,
-                paddingLeft: 6,
-              }}
+              className="ec-sidebar-group-label"
+              style={{ color: 'var(--accent-hover)' }}
             >
               Owner Studio
             </div>
             <button
               type="button"
-              className={`nav-item ${nav === 'studio-password' ? 'active' : ''}`}
+              className={`ec-nav-btn ${nav === 'studio-password' ? 'active' : ''}`}
               onClick={() => setNav('studio-password')}
+              title="Studio Password"
+              aria-label="Studio Password"
               aria-current={nav === 'studio-password' ? 'page' : undefined}
             >
-              <KeyRound size={16} />
-              <span>Studio Password</span>
+              <KeyRound size={16} aria-hidden="true" />
+              <span className="ec-hide-collapsed">Studio Password</span>
             </button>
             {showOwnerStudio &&
               OWNER_STUDIO_NAV_ITEMS.map((item) => (
                 <button
                   key={item.id}
                   type="button"
-                  className={`nav-item ${nav === item.id ? 'active' : ''}`}
+                  className={`ec-nav-btn ${nav === item.id ? 'active' : ''}`}
                   onClick={() => setNav(item.id)}
+                  title={item.label}
+                  aria-label={item.label}
                   aria-current={nav === item.id ? 'page' : undefined}
                 >
                   {item.icon}
-                  <span>{item.label}</span>
+                  <span className="ec-hide-collapsed">{item.label}</span>
                 </button>
               ))}
           </div>
 
-          <div className="sidebar-footer">
+          <div className="ec-sidebar-footer">
             <button
               type="button"
               className="account-pill"
               onClick={() => setNav('accounts')}
-              title="Manage Microsoft Accounts"
+              title={
+                activeAccount
+                  ? `${activeAccount.username} — Manage Microsoft Accounts`
+                  : 'Sign in with Microsoft Account'
+              }
+              aria-label={
+                activeAccount
+                  ? `Signed in as ${activeAccount.username}. Manage accounts`
+                  : 'Not signed in. Open Accounts'
+              }
+              style={sidebarCollapsed ? { justifyContent: 'center', padding: 6 } : undefined}
             >
               <MinecraftAvatar
                 uuid={activeAccount?.id}
@@ -428,7 +528,7 @@ export default function App() {
                 size={30}
                 borderRadius={6}
               />
-              <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="ec-hide-collapsed" style={{ minWidth: 0, flex: 1 }}>
                 <div
                   style={{
                     fontSize: 12.5,
@@ -445,6 +545,54 @@ export default function App() {
                 </div>
               </div>
             </button>
+
+            {appMode === 'client' && activeEdition === 'java' && (
+              <button
+                type="button"
+                className={`ec-btn ${
+                  isSelectedProfileRunning || isSelectedProfileLaunching
+                    ? 'ec-btn-danger'
+                    : 'ec-btn-play'
+                }`}
+                disabled={!selectedProfile}
+                onClick={() => {
+                  if (!selectedProfile) return;
+                  if (isSelectedProfileRunning || isSelectedProfileLaunching) {
+                    void handleStopProfile(selectedProfile.id);
+                  } else {
+                    void handleLaunchProfile(selectedProfile.id);
+                  }
+                }}
+                title={
+                  !selectedProfile
+                    ? 'Create a profile to play'
+                    : isSelectedProfileRunning || isSelectedProfileLaunching
+                      ? `Stop ${selectedProfile.name}`
+                      : `Play ${selectedProfile.name} (${selectedProfile.minecraftVersion})`
+                }
+                aria-label={
+                  isSelectedProfileRunning || isSelectedProfileLaunching
+                    ? 'Stop Minecraft'
+                    : selectedProfile
+                      ? `Play ${selectedProfile.name}`
+                      : 'Play Minecraft'
+                }
+                style={{ width: '100%', padding: sidebarCollapsed ? '10px 0' : '10px 14px' }}
+              >
+                {isSelectedProfileRunning || isSelectedProfileLaunching ? (
+                  <Square size={15} fill="currentColor" aria-hidden="true" />
+                ) : (
+                  <Play size={15} fill="currentColor" aria-hidden="true" />
+                )}
+                <span className="ec-hide-collapsed">
+                  {isSelectedProfileLaunching
+                    ? 'Cancel'
+                    : isSelectedProfileRunning
+                      ? 'Stop Game'
+                      : 'Play'}
+                </span>
+              </button>
+            )}
           </div>
         </nav>
 
@@ -556,6 +704,11 @@ export default function App() {
               onSelectProfile={setSelectedProfileId}
               activeAccount={activeAccount}
               appearance={settings.appearance}
+              logoDataUrl={logoDataUrl}
+              appVersion={systemInfo?.appVersion}
+              activeEdition={activeEdition}
+              onSwitchEdition={handleSwitchEdition}
+              updateStatus={updateStatus}
               launchProgress={launchProgress}
               isRunning={Boolean(selectedProfile && runningIds.includes(selectedProfile.id))}
               logs={logs}
@@ -572,6 +725,8 @@ export default function App() {
 
           {settings && nav === 'home' && appMode === 'client' && activeEdition === 'bedrock' && (
             <BedrockHomePage
+              logoDataUrl={logoDataUrl}
+              appVersion={systemInfo?.appVersion}
               onNotify={notify}
               onSwitchToJava={() => handleSwitchEdition('java')}
             />
@@ -681,6 +836,7 @@ export default function App() {
               settings={settings}
               systemInfo={systemInfo}
               profiles={profiles}
+              logoDataUrl={logoDataUrl}
               showOwnerControls={showOwnerStudio}
               onSaveSettings={handleSaveSettings}
               onNotify={notify}

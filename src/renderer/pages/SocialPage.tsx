@@ -297,11 +297,14 @@ export const SocialPage: React.FC<SocialPageProps> = ({ activeAccount, onNavigat
   }, [activeChannel, hub]);
 
   return (
-    <div className="stack" style={{ gap: 14, height: 'calc(100vh - 96px)', minHeight: 540 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div
+      className="ec-page"
+      style={{ gap: 14, height: 'calc(100vh - 96px)', minHeight: 540 }}
+    >
+      <div className="ec-page-header" style={{ alignItems: 'center' }}>
         <div>
-          <h1 className="page-title">Ember Social Hub</h1>
-          <p className="page-subtitle">
+          <h1 className="ec-page-title">Social Hub</h1>
+          <p className="ec-page-subtitle">
             Real-time friends, live game status, DMs, group chats (up to {hub?.maxGroupMembers ?? 24} players), pinned notes, and media sharing.
           </p>
         </div>
@@ -314,13 +317,13 @@ export const SocialPage: React.FC<SocialPageProps> = ({ activeAccount, onNavigat
           )}
           <button
             type="button"
-            className="btn btn-sm"
+            className="ec-btn ec-btn-sm"
             onClick={() => {
               void loadHubState();
               if (selectedChannelId) void loadChannelMessages(selectedChannelId);
             }}
           >
-            <RefreshCw size={13} /> Refresh
+            <RefreshCw size={13} aria-hidden="true" /> Refresh
           </button>
         </div>
       </div>
@@ -351,17 +354,9 @@ export const SocialPage: React.FC<SocialPageProps> = ({ activeAccount, onNavigat
       )}
 
       {hub?.connected && hub.enabled && (
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '295px 1fr',
-            gap: 14,
-            flex: 1,
-            minHeight: 0,
-          }}
-        >
+        <div className="ec-social-grid">
           {/* Left Column: Channels + Friends */}
-          <div className="card stack" style={{ gap: 12, overflowY: 'auto', minHeight: 0 }}>
+          <div className="ec-panel stack" style={{ gap: 12, overflowY: 'auto', minHeight: 0, padding: 14 }}>
             {/* Channels & Group Chats */}
             <div className="stack" style={{ gap: 6 }}>
               <div className="row-between">

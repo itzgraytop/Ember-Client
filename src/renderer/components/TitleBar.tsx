@@ -5,6 +5,7 @@ import type { AppMode, GameEdition } from '../../shared/types';
 interface TitleBarProps {
   appMode: AppMode;
   activeEdition?: GameEdition;
+  appVersion?: string;
   logoDataUrl: string | null;
   isMaximized: boolean;
   appearanceOpen: boolean;
@@ -17,6 +18,7 @@ interface TitleBarProps {
 export const TitleBar: React.FC<TitleBarProps> = ({
   appMode,
   activeEdition = 'java',
+  appVersion,
   logoDataUrl,
   isMaximized,
   appearanceOpen,
@@ -28,8 +30,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const isStudio = appMode === 'studio';
 
   return (
-    <header className="titlebar" role="banner">
-      <div className="titlebar-brand">
+    <header className="ec-titlebar" role="banner">
+      <div className="ec-titlebar-brand">
         {logoDataUrl && (
           <img
             src={logoDataUrl}
@@ -40,19 +42,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <span className="titlebar-title">
           {isStudio ? 'Ember Client Studio' : 'Ember Client'}
         </span>
-        <span
-          className="titlebar-badge"
-          style={
-            isStudio
-              ? {
-                  borderColor: 'var(--accent)',
-                  background: 'var(--accent-soft)',
-                  color: '#fecaca',
-                  fontWeight: 700,
-                }
-              : undefined
-          }
-        >
+        {appVersion && (
+          <span className="ec-titlebar-version" title={`Ember Client version ${appVersion}`}>
+            v{appVersion}
+          </span>
+        )}
+        <span className={`ec-titlebar-pill ${isStudio ? 'is-studio' : ''}`}>
           {isStudio
             ? 'Owner / Dev'
             : activeEdition === 'bedrock'
@@ -62,7 +57,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       </div>
 
       <div className="titlebar-actions">
-        {/* Placed immediately to the left of the Minimize button as required */}
         <button
           type="button"
           className={`titlebar-btn appearance-btn ${appearanceOpen ? 'active' : ''}`}
@@ -71,7 +65,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           aria-label="Customize launcher appearance"
           aria-expanded={appearanceOpen}
         >
-          <Palette size={14} />
+          <Palette size={14} aria-hidden="true" />
           <span>Appearance</span>
         </button>
 
@@ -82,7 +76,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           title="Minimize"
           aria-label="Minimize window"
         >
-          <Minus size={15} />
+          <Minus size={15} aria-hidden="true" />
         </button>
 
         <button
@@ -92,7 +86,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           title={isMaximized ? 'Restore' : 'Maximize'}
           aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
         >
-          {isMaximized ? <Copy size={13} /> : <Square size={13} />}
+          {isMaximized ? <Copy size={13} aria-hidden="true" /> : <Square size={13} aria-hidden="true" />}
         </button>
 
         <button
@@ -102,7 +96,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           title="Close"
           aria-label="Close Ember Client"
         >
-          <X size={15} />
+          <X size={15} aria-hidden="true" />
         </button>
       </div>
     </header>

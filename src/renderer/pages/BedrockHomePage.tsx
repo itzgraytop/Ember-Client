@@ -19,6 +19,8 @@ import {
 import type { BedrockChannel, BedrockInstallationInfo, BedrockProfile } from '../../shared/types';
 
 interface BedrockHomePageProps {
+  logoDataUrl: string | null;
+  appVersion?: string;
   onNotify: (msg: string) => void;
   onSwitchToJava: () => void;
 }
@@ -29,6 +31,8 @@ function cleanErr(err: unknown): string {
 }
 
 export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
+  logoDataUrl,
+  appVersion,
   onNotify,
   onSwitchToJava,
 }) => {
@@ -38,7 +42,6 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
   const [scanning, setScanning] = useState(true);
   const [launching, setLaunching] = useState(false);
 
-  // Add quick profile form
   const [showAddForm, setShowAddForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [newChannel, setNewChannel] = useState<BedrockChannel>('release');
@@ -115,52 +118,87 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
   };
 
   return (
-    <div className="stack" style={{ gap: 16 }}>
+    <div className="ec-page">
+      {/* Top Ember Client Brand Bar */}
+      <div className="ec-page-header" style={{ alignItems: 'center' }}>
+        <div className="row" style={{ gap: 12 }}>
+          <div
+            style={{
+              width: 38,
+              height: 38,
+              borderRadius: 10,
+              background: '#110a0c',
+              border: '1px solid var(--ec-border-default)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              overflow: 'hidden',
+              flexShrink: 0,
+            }}
+          >
+            {logoDataUrl ? (
+              <img
+                src={logoDataUrl}
+                alt="Ember Client"
+                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+              />
+            ) : (
+              <Flame size={20} color="var(--accent-hover)" aria-hidden="true" />
+            )}
+          </div>
+          <div>
+            <div className="row" style={{ gap: 8 }}>
+              <h1 className="ec-page-title" style={{ fontSize: 21 }}>
+                Ember Client
+              </h1>
+              {appVersion && <span className="badge">v{appVersion}</span>}
+              <span className="badge badge-accent">Bedrock Edition</span>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              Launch Windows Bedrock Edition, manage worlds, and import add-ons
+            </div>
+          </div>
+        </div>
+
+        <button type="button" className="ec-btn ec-btn-sm" onClick={onSwitchToJava}>
+          Switch to Java Edition
+        </button>
+      </div>
+
       {/* Hero Bedrock Card */}
-      <section
-        className="card"
-        style={{
-          padding: 0,
-          overflow: 'hidden',
-          borderColor: 'var(--border-strong)',
-        }}
-      >
+      <section className="ec-home-hero" aria-label="Bedrock Launch Panel">
         <div
           style={{
-            minHeight: 126,
-            background: 'linear-gradient(135deg, #2d0b10 0%, #150b10 55%, #090708 100%)',
-            padding: '18px 22px',
+            padding: '22px 24px 18px',
+            borderBottom: '1px solid var(--ec-border-subtle)',
             display: 'flex',
-            alignItems: 'flex-end',
+            alignItems: 'center',
             justifyContent: 'space-between',
             gap: 16,
             flexWrap: 'wrap',
           }}
         >
-          <div className="row" style={{ gap: 14 }}>
+          <div className="row" style={{ gap: 14, minWidth: 0 }}>
             <div
               style={{
                 width: 58,
                 height: 58,
-                borderRadius: 12,
-                background: '#12080a',
-                border: '1px solid var(--border-strong)',
+                borderRadius: 13,
+                background: '#0f0a0c',
+                border: '1px solid var(--ec-border-default)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
               }}
             >
-              <Flame size={28} color="var(--accent-hover)" />
+              <Flame size={28} color="var(--accent-hover)" aria-hidden="true" />
             </div>
-            <div>
-              <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>
-                  {selectedProfile?.name ?? 'Minecraft: Bedrock Edition'}
-                </h1>
-                <span className="badge badge-accent">Bedrock Edition</span>
-              </div>
-              <div className="row" style={{ marginTop: 6, flexWrap: 'wrap', gap: 6 }}>
+            <div style={{ minWidth: 0 }}>
+              <h2 style={{ margin: 0, fontSize: 22, fontWeight: 800 }}>
+                {selectedProfile?.name ?? 'Minecraft: Bedrock Edition'}
+              </h2>
+              <div className="row" style={{ marginTop: 7, flexWrap: 'wrap', gap: 6 }}>
                 <span className={`badge ${info?.releaseInstalled ? 'badge-success' : 'badge-warning'}`}>
                   {info?.releaseInstalled
                     ? `Release Installed${info.releaseVersion ? ` (v${info.releaseVersion})` : ''}`
@@ -173,59 +211,63 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
                 </span>
                 {selectedProfile?.serverHost && (
                   <span className="badge">
-                    <Server size={11} /> {selectedProfile.serverHost}:{selectedProfile.serverPort ?? 19132}
+                    <Server size={11} aria-hidden="true" /> {selectedProfile.serverHost}:
+                    {selectedProfile.serverPort ?? 19132}
                   </span>
                 )}
               </div>
             </div>
           </div>
 
-          <div className="row" style={{ flexWrap: 'wrap' }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             {info?.comMojangDir && (
               <button
                 type="button"
-                className="btn"
+                className="ec-btn"
                 onClick={() => void window.ember.system.openPath(info.comMojangDir!)}
               >
-                <FolderOpen size={15} /> com.mojang
+                <FolderOpen size={15} aria-hidden="true" /> com.mojang
               </button>
             )}
             <button
               type="button"
-              className="btn"
+              className="ec-btn"
               disabled={!info?.installed}
               onClick={() => void handleImportAddon()}
               title="Import .mcpack, .mcaddon, .mcworld, or .mctemplate"
             >
-              <Upload size={15} /> Import .mcpack / .mcworld
+              <Upload size={15} aria-hidden="true" /> Import Add-on
             </button>
             {selectedChannelReady ? (
               <button
                 type="button"
-                className="btn btn-primary btn-play"
+                className="ec-btn ec-btn-play ec-btn-play-lg"
                 disabled={launching}
                 onClick={() => void handleLaunch()}
               >
-                <Play size={18} fill="currentColor" />
-                {launching ? 'LAUNCHING...' : 'PLAY BEDROCK'}
+                <Play size={18} fill="currentColor" aria-hidden="true" />
+                {launching ? 'Launching...' : 'Play Bedrock'}
               </button>
             ) : (
               <button
                 type="button"
-                className="btn btn-primary btn-play"
+                className="ec-btn ec-btn-primary ec-btn-play-lg"
                 onClick={() => void window.ember.bedrock.openStore()}
               >
-                <ExternalLink size={17} />
-                INSTALL BEDROCK
+                <ExternalLink size={17} aria-hidden="true" />
+                Install Bedrock
               </button>
             )}
           </div>
         </div>
 
-        <div style={{ padding: '14px 22px 18px' }} className="stack">
-          <div className="row-between" style={{ flexWrap: 'wrap' }}>
-            <div className="row" style={{ flex: 1, minWidth: 240 }}>
-              <label htmlFor="bedrock-profile-sel" style={{ fontSize: 12.5, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+        <div style={{ padding: '14px 24px 18px' }} className="stack">
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <div className="row" style={{ flex: '1 1 240px', gap: 10 }}>
+              <label
+                htmlFor="bedrock-profile-sel"
+                style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}
+              >
                 Bedrock Profile:
               </label>
               <select
@@ -244,47 +286,47 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
               </select>
             </div>
 
-            <div className="row">
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="ec-btn ec-btn-sm"
                 disabled={scanning}
                 onClick={() => void refresh()}
               >
-                <RefreshCw size={13} /> {scanning ? 'Scanning...' : 'Rescan Installation'}
+                <RefreshCw size={13} aria-hidden="true" /> {scanning ? 'Scanning...' : 'Rescan'}
               </button>
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
+                className="ec-btn ec-btn-sm ec-btn-primary"
                 onClick={() => setShowAddForm((v) => !v)}
               >
-                <Plus size={13} /> New Bedrock / Server Profile
+                <Plus size={13} aria-hidden="true" /> New Bedrock Profile
               </button>
             </div>
           </div>
 
           {!scanning && info && !info.installed && (
             <div className="banner banner-warning">
-              <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-              <div className="row-between" style={{ flex: 1, flexWrap: 'wrap' }}>
+              <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+              <div className="row-between" style={{ flex: 1, flexWrap: 'wrap', gap: 8 }}>
                 <span>
-                  <strong>Minecraft: Bedrock Edition for Windows</strong> was not detected on this PC.
-                  Install your licensed copy from the Microsoft Store or Xbox App, then click{' '}
-                  <strong>Rescan Installation</strong>.
+                  <strong>Minecraft: Bedrock Edition for Windows</strong> was not detected. Install
+                  your licensed copy from the Microsoft Store or Xbox App, then click{' '}
+                  <strong>Rescan</strong>.
                 </span>
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
+                  className="ec-btn ec-btn-sm ec-btn-primary"
                   onClick={() => void window.ember.bedrock.openStore()}
                 >
-                  <ExternalLink size={13} /> Open Microsoft Store
+                  <ExternalLink size={13} aria-hidden="true" /> Open Microsoft Store
                 </button>
               </div>
             </div>
           )}
 
           {showAddForm && (
-            <form onSubmit={handleCreateProfile} className="card-elevated stack" style={{ gap: 10 }}>
+            <form onSubmit={handleCreateProfile} className="ec-surface stack" style={{ gap: 10 }}>
               <strong style={{ fontSize: 13.5 }}>Create Bedrock Launch or Quick-Join Server Profile</strong>
               <div className="grid-3">
                 <div>
@@ -293,7 +335,7 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
                     className="input"
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="e.g. The Hive PvP"
+                    placeholder="e.g. Survival Realm"
                     required
                   />
                 </div>
@@ -315,7 +357,7 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
                       className="input"
                       value={newServerHost}
                       onChange={(e) => setNewServerHost(e.target.value)}
-                      placeholder="geo.hivebedrock.network"
+                      placeholder="play.example.net"
                     />
                     <input
                       className="input"
@@ -327,12 +369,12 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
                   </div>
                 </div>
               </div>
-              <div className="row" style={{ justifyContent: 'flex-end' }}>
-                <button type="button" className="btn btn-sm" onClick={() => setShowAddForm(false)}>
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="ec-btn ec-btn-sm" onClick={() => setShowAddForm(false)}>
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-sm btn-primary">
-                  Save Bedrock Profile
+                <button type="submit" className="ec-btn ec-btn-sm ec-btn-primary">
+                  Save Profile
                 </button>
               </div>
             </form>
@@ -340,42 +382,34 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
         </div>
       </section>
 
-      {/* Honest Edition Comparison Notice */}
       <div className="banner">
-        <Info size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-        <div className="row-between" style={{ flex: 1, flexWrap: 'wrap' }}>
+        <Info size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+        <div className="row-between" style={{ flex: 1, flexWrap: 'wrap', gap: 8 }}>
           <span>
-            <strong>Bedrock vs Java:</strong> Bedrock Edition launches your official Windows Store / Xbox
-            App installation and supports <code>.mcpack</code>, <code>.mcaddon</code>, and{' '}
-            <code>.mcworld</code> packages. For Fabric/Forge/NeoForge mods, Modrinth/CurseForge browsing,
-            and Ember’s in-game HUD & custom cape module, switch to <strong>Java Edition</strong>.
+            <strong>Bedrock vs Java:</strong> Bedrock Edition launches your official Windows Store /
+            Xbox App installation and supports <code>.mcpack</code>, <code>.mcaddon</code>, and{' '}
+            <code>.mcworld</code> packages. Switch to <strong>Java Edition</strong> for Modrinth &
+            CurseForge mods, Fabric/Forge/NeoForge loaders, and Ember’s in-game HUD module.
           </span>
-          <button type="button" className="btn btn-sm" onClick={onSwitchToJava}>
-            Switch to Java Edition
-          </button>
         </div>
       </div>
 
-      {/* Bedrock Profiles + Worlds + Packs */}
-      <div className="grid-2">
-        {/* Saved Bedrock Profiles */}
-        <div className="card stack" style={{ gap: 10 }}>
+      {/* Profiles & Worlds Split */}
+      <div className="ec-home-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))' }}>
+        <section className="ec-panel stack" style={{ gap: 10 }}>
           <div className="row-between">
-            <div className="row">
-              <Server size={15} color="var(--accent-hover)" />
-              <strong style={{ fontSize: 14 }}>Bedrock Launch Profiles ({profiles.length})</strong>
+            <div className="row" style={{ gap: 8 }}>
+              <Server size={15} color="var(--accent-hover)" aria-hidden="true" />
+              <strong style={{ fontSize: 14 }}>Bedrock Launch Profiles</strong>
             </div>
+            <span className="badge">{profiles.length}</span>
           </div>
           <div className="stack" style={{ gap: 6 }}>
             {profiles.map((p) => (
               <div
                 key={p.id}
-                className="card-elevated row-between"
-                style={{
-                  padding: '8px 11px',
-                  borderColor: p.id === selectedId ? 'var(--accent)' : 'var(--border-color)',
-                  cursor: 'pointer',
-                }}
+                className={`ec-profile-row ${p.id === selectedId ? 'is-selected' : ''}`}
+                style={{ cursor: 'pointer', padding: '9px 12px' }}
                 onClick={() => setSelectedId(p.id)}
               >
                 <div style={{ minWidth: 0 }}>
@@ -388,40 +422,41 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
                 {profiles.length > 1 && (
                   <button
                     type="button"
-                    className="btn btn-sm btn-danger"
+                    className="ec-btn ec-btn-sm ec-btn-danger ec-btn-icon"
                     onClick={async (e) => {
                       e.stopPropagation();
                       await window.ember.bedrock.deleteProfile(p.id);
                       await refresh();
                     }}
                     title="Delete Bedrock profile"
+                    aria-label={`Delete ${p.name}`}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={13} aria-hidden="true" />
                   </button>
                 )}
               </div>
             ))}
           </div>
-        </div>
+        </section>
 
-        {/* Detected Bedrock Worlds */}
-        <div className="card stack" style={{ gap: 10 }}>
-          <div className="row">
-            <Globe size={15} color="var(--accent-hover)" />
-            <strong style={{ fontSize: 14 }}>
-              Detected Bedrock Worlds ({info?.worlds.length ?? 0})
-            </strong>
+        <section className="ec-panel stack" style={{ gap: 10 }}>
+          <div className="row-between">
+            <div className="row" style={{ gap: 8 }}>
+              <Globe size={15} color="var(--accent-hover)" aria-hidden="true" />
+              <strong style={{ fontSize: 14 }}>Detected Bedrock Worlds</strong>
+            </div>
+            <span className="badge">{info?.worlds.length ?? 0}</span>
           </div>
           {!info || info.worlds.length === 0 ? (
             <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
               {info?.installed
                 ? 'No local Bedrock worlds found in com.mojang/minecraftWorlds yet.'
-                : 'Install Minecraft: Bedrock Edition to view and back up your local Bedrock worlds here.'}
+                : 'Install Minecraft: Bedrock Edition to view and back up local worlds here.'}
             </div>
           ) : (
-            <div className="stack" style={{ gap: 6, maxHeight: 220, overflowY: 'auto' }}>
+            <div className="stack" style={{ gap: 6, maxHeight: 240, overflowY: 'auto' }}>
               {info.worlds.map((w) => (
-                <div key={w.folderName} className="card-elevated row-between" style={{ padding: '8px 11px' }}>
+                <div key={w.folderName} className="ec-surface row-between" style={{ padding: '9px 12px' }}>
                   <div style={{ minWidth: 0 }}>
                     <strong style={{ fontSize: 13 }}>{w.name}</strong>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
@@ -431,53 +466,56 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
                   <div className="row" style={{ gap: 5 }}>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="ec-btn ec-btn-sm"
                       onClick={async () => {
                         const out = await window.ember.bedrock.backupWorld(w.path, w.name);
                         if (out) onNotify(`Exported Bedrock world backup to ${out}`);
                       }}
                     >
-                      <Archive size={12} /> Backup
+                      <Archive size={12} aria-hidden="true" /> Backup
                     </button>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="ec-btn ec-btn-sm ec-btn-icon"
+                      title="Open world folder"
+                      aria-label={`Open ${w.name} folder`}
                       onClick={() => void window.ember.system.openPath(w.path)}
                     >
-                      <FolderOpen size={12} />
+                      <FolderOpen size={12} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
               ))}
             </div>
           )}
-        </div>
+        </section>
       </div>
 
-      {/* Installed Bedrock Resource / Behavior / Skin Packs */}
-      <div className="card stack" style={{ gap: 10 }}>
+      {/* Installed Bedrock Packs */}
+      <section className="ec-panel stack" style={{ gap: 10 }}>
         <div className="row-between">
-          <div className="row">
-            <Package size={15} color="var(--accent-hover)" />
+          <div className="row" style={{ gap: 8 }}>
+            <Package size={15} color="var(--accent-hover)" aria-hidden="true" />
             <strong style={{ fontSize: 14 }}>
               Installed Bedrock Packs ({info?.packs.length ?? 0})
             </strong>
           </div>
           {info?.installed && (
             <span className="badge badge-success">
-              <CheckCircle2 size={11} /> com.mojang Connected
+              <CheckCircle2 size={11} aria-hidden="true" /> com.mojang Connected
             </span>
           )}
         </div>
         {!info || info.packs.length === 0 ? (
           <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
             No custom resource, behavior, or skin packs found in <code>com.mojang</code>. Use{' '}
-            <strong>Import .mcpack / .mcworld</strong> above to install Bedrock add-ons cleanly.
+            <strong>Import Add-on</strong> above to install <code>.mcpack</code> or{' '}
+            <code>.mcworld</code> files.
           </div>
         ) : (
           <div className="grid-3">
             {info.packs.map((pack) => (
-              <div key={pack.id} className="card-elevated stack" style={{ gap: 5, padding: 11 }}>
+              <div key={pack.id} className="ec-surface stack" style={{ gap: 5, padding: 11 }}>
                 <div className="row-between">
                   <strong style={{ fontSize: 12.5 }}>{pack.name}</strong>
                   <span className="badge" style={{ textTransform: 'capitalize' }}>
@@ -493,7 +531,7 @@ export const BedrockHomePage: React.FC<BedrockHomePageProps> = ({
             ))}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 };
