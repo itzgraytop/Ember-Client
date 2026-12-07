@@ -315,7 +315,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('branding:logoDataUrl', (): string | null => {
-    const pngPath = resolveBrandingPath('icon-128.png');
+    const pngPath = resolveBrandingPath('icon-256.png');
     if (!fs.existsSync(pngPath)) return null;
     const b64 = fs.readFileSync(pngPath).toString('base64');
     return `data:image/png;base64,${b64}`;

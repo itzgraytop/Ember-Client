@@ -6,12 +6,10 @@ import sharp from 'sharp';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const brandingDir = path.join(rootDir, 'assets', 'branding');
-const sourcePng = path.join(brandingDir, 'Ember Client crimson EC logo.png');
-const sourceJpg = path.join(brandingDir, 'logo-source.jpg');
+const canonicalPngPath = path.join(brandingDir, 'Ember Client new logo.png');
 
-const inputPath = fs.existsSync(sourcePng) ? sourcePng : sourceJpg;
-if (!fs.existsSync(inputPath)) {
-  console.error('Missing Ember Client logo source artwork in assets/branding/.');
+if (!fs.existsSync(canonicalPngPath)) {
+  console.error(`Missing Ember Client logo source artwork at ${canonicalPngPath}.`);
   process.exit(1);
 }
 
@@ -54,24 +52,46 @@ function buildIco(pngBuffersWithSizes) {
 async function main() {
   fs.mkdirSync(brandingDir, { recursive: true });
 
-  // Ensure canonical PNG version exists without altering the design
-  const canonicalPngPath = path.join(brandingDir, 'Ember Client crimson EC logo.png');
-  if (inputPath !== canonicalPngPath) {
-    await sharp(inputPath).png({ compressionLevel: 9 }).toFile(canonicalPngPath);
-  }
+  // Trim any transparent outer margin once so the emblem fills icons cleanly
+  const trimmedBuffer = await sharp(canonicalPngPath).ensureAlpha().trim().png().toBuffer();
 
   const sizes = [16, 24, 32, 48, 64, 128, 256, 512];
   const icoSizes = new Set([16, 24, 32, 48, 64, 128, 256]);
   const icoImages = [];
 
   for (const size of sizes) {
-    const buffer = await sharp(canonicalPngPath)
-      .resize(size, size, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 1 } })
-      .png({ compressionLevel: 9 })
+    const pad = Math.max(0, Math.round(size * 0.03));
+    const inner = Math.max(1, size - pad * 2);
+
+    const fitted = await sharp(trimmedBuffer)
+      .resize(inner, inner, {
+        fit: 'contain',
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .png()
       .toBuffer();
+
+    const buffer =
+      pad > 0
+        ? await sharp({
+            create: {
+              width: size,
+              height: size,
+              channels: 4,
+              background: { r: 0, g: 0, b: 0, alpha: 0 },
+            },
+          })
+            .composite([{ input: fitted, gravity: 'center' }])
+            .png({ compressionLevel: 9 })
+            .toBuffer()
+        : fitted;
 
     const outPath = path.join(brandingDir, `icon-${size}.png`);
     fs.writeFileSync(outPath, buffer);
+
+    if (size === 512) {
+      fs.writeFileSync(path.join(brandingDir, 'icon.png'), buffer);
+    }
 
     if (icoSizes.has(size)) {
       icoImages.push({ size, buffer });
@@ -81,7 +101,7 @@ async function main() {
   const icoBuffer = buildIco(icoImages);
   fs.writeFileSync(path.join(brandingDir, 'icon.ico'), icoBuffer);
 
-  console.log('Generated Ember Client PNG icons (16..512) and Windows icon.ico from source artwork.');
+  console.log('Generated Ember Client PNG icons (16..512, icon.png) and Windows icon.ico from new logo.');
 }
 
 main().catch((err) => {
