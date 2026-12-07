@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import type { AppUpdateInfo, AutoUpdateStatus } from '../../shared/types';
 import { downloadFileVerified } from '../launch/downloader';
 import { getRunningProfileIds, onActiveLaunchesChanged } from '../launch/gameLauncher';
+import { clearBedrockLaunchedByEmber, isBedrockLaunchedByEmber } from '../bedrock/bedrockManager';
 import { appendLauncherLog, getAppPaths, readJsonFile, writeJsonAtomic } from '../storage';
 
 const execFileAsync = promisify(execFile);
@@ -104,9 +105,14 @@ export function getAutoUpdateStatus(): AutoUpdateStatus {
 }
 
 /**
- * Returns true if any Minecraft: Java Edition process (launched by Ember Client or
- * running externally / surviving a launcher restart) OR Minecraft: Bedrock Edition
- * (Windows) is currently running.
+ * Returns true ONLY if a Minecraft instance launched by Ember Client is currently running:
+ * - An active Java profile tracked by Ember Client's game launcher, OR
+ * - A Java process whose command line runs out of Ember Client's own `ember-data` directory
+ *   (covers an Ember Java instance that stayed open across a launcher restart), OR
+ * - Minecraft: Bedrock Edition (`Minecraft.Windows.exe`) that was launched from Ember Client.
+ *
+ * External Minecraft instances (Official Launcher, Lunar, Badlion, Modrinth, Prism, etc.)
+ * will NOT block Ember Client from updating.
  */
 export async function isAnyMinecraftRunning(): Promise<boolean> {
   if (getRunningProfileIds().length > 0) {
@@ -114,33 +120,48 @@ export async function isAnyMinecraftRunning(): Promise<boolean> {
   }
 
   if (process.platform === 'win32') {
+    const emberDataMarker = getAppPaths().root.replace(/'/g, "''");
+    const checkBedrock = isBedrockLaunchedByEmber();
     try {
+      const filter = checkBedrock
+        ? "Name='Minecraft.Windows.exe' OR Name='javaw.exe' OR Name='java.exe'"
+        : "Name='javaw.exe' OR Name='java.exe'";
       const { stdout } = await execFileAsync(
         'powershell.exe',
         [
           '-NoProfile',
           '-NonInteractive',
           '-Command',
-          `$p = Get-CimInstance Win32_Process -Filter "Name='Minecraft.Windows.exe' OR Name='javaw.exe' OR Name='java.exe'" -ErrorAction SilentlyContinue; if ($p | Where-Object { $_.Name -ieq 'Minecraft.Windows.exe' -or ($_.CommandLine -and ($_.CommandLine -match 'net\\.minecraft|minecraft|fabricmc|knotclient|modlauncher|optifine')) }) { 'RUNNING' }`,
+          `$p = Get-CimInstance Win32_Process -Filter "${filter}" -ErrorAction SilentlyContinue; ` +
+            `$hasJava = [bool]($p | Where-Object { $_.Name -ne 'Minecraft.Windows.exe' -and $_.CommandLine -and $_.CommandLine.IndexOf('${emberDataMarker}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }); ` +
+            `$hasBedrock = [bool]($p | Where-Object { $_.Name -ieq 'Minecraft.Windows.exe' }); ` +
+            `Write-Output "JAVA=$hasJava;BEDROCK=$hasBedrock"`,
         ],
         { timeout: 3500, windowsHide: true }
       );
-      if (stdout.includes('RUNNING')) {
+      const hasEmberJava = /JAVA=True/i.test(stdout);
+      const hasBedrock = /BEDROCK=True/i.test(stdout);
+      if (checkBedrock && !hasBedrock) {
+        clearBedrockLaunchedByEmber();
+      }
+      if (hasEmberJava || (checkBedrock && hasBedrock)) {
         return true;
       }
     } catch {
-      // Fallback to fast tasklist check for Bedrock
-      try {
-        const { stdout } = await execFileAsync(
-          'tasklist',
-          ['/FI', 'IMAGENAME eq Minecraft.Windows.exe', '/NH'],
-          { timeout: 3000, windowsHide: true }
-        );
-        if (stdout.toLowerCase().includes('minecraft.windows.exe')) {
-          return true;
+      if (checkBedrock) {
+        try {
+          const { stdout } = await execFileAsync(
+            'tasklist',
+            ['/FI', 'IMAGENAME eq Minecraft.Windows.exe', '/NH'],
+            { timeout: 3000, windowsHide: true }
+          );
+          if (stdout.toLowerCase().includes('minecraft.windows.exe')) {
+            return true;
+          }
+          clearBedrockLaunchedByEmber();
+        } catch {
+          // Non-fatal
         }
-      } catch {
-        // Non-fatal
       }
     }
   }

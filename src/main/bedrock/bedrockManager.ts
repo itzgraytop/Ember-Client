@@ -16,6 +16,16 @@ import { appendLauncherLog, getAppPaths, readJsonFile, writeJsonAtomic } from '.
 
 const execFileAsync = promisify(execFile);
 
+let bedrockLaunchedByEmber = false;
+
+export function isBedrockLaunchedByEmber(): boolean {
+  return bedrockLaunchedByEmber;
+}
+
+export function clearBedrockLaunchedByEmber(): void {
+  bedrockLaunchedByEmber = false;
+}
+
 function getBedrockProfilesFile(): string {
   return path.join(getAppPaths().root, 'bedrock-profiles.json');
 }
@@ -341,6 +351,7 @@ export async function launchBedrockProfile(profileId: string): Promise<string> {
     }
   }
 
+  bedrockLaunchedByEmber = true;
   const updated = profiles.map((p) =>
     p.id === profile.id ? { ...p, lastPlayedAt: new Date().toISOString() } : p
   );
