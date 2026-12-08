@@ -16,6 +16,8 @@ extraResources:
     to: assets/mod-manifest.json
   - from: ember-client-mod/dist
     to: ember-client-mod/dist
+  - from: plugins/blockbench-ember-cosmetics
+    to: plugins/blockbench-ember-cosmetics
 win:
   target:
     - dir

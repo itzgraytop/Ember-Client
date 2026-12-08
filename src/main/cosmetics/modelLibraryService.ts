@@ -449,15 +449,21 @@ export function listLibraryModels(): BlockbenchModelAsset[] {
   const db = loadLibraryDb();
   let migrated = false;
 
-  // Automatically upgrade previously imported .bbmodel assets so they pick up
-  // multi-texture maps, per-face texture indices, and Blockbench keyframe animations.
+  // Automatically upgrade previously imported .bbmodel assets AND legacy plugin v1.0/v1.1
+  // .embercosmetic.zip packages (which have a saved .bbmodel source) so they pick up
+  // multi-texture maps, per-face UV orientation/texture indices, and Blockbench animations.
   for (let i = 0; i < db.models.length; i++) {
     const m = db.models[i];
-    if (
+    const isLegacyPluginJava = Boolean(
+      m.javaModel?.content && /Blockbench Plugin v1\.[01]\./.test(m.javaModel.content)
+    );
+    const needsBbUpgrade =
       m.hasBbmodelSource &&
-      (m.formatKind === 'bbmodel-generic' || m.formatKind === 'bbmodel-project') &&
-      (m.textures === undefined || m.animations === undefined)
-    ) {
+      (((m.formatKind === 'bbmodel-generic' || m.formatKind === 'bbmodel-project') &&
+        (m.textures === undefined || m.animations === undefined)) ||
+        (m.formatKind === 'ember-package' && isLegacyPluginJava));
+
+    if (needsBbUpgrade) {
       const bbPath = getBbmodelSourcePath(m.id);
       if (bbPath && fs.existsSync(bbPath)) {
         try {
@@ -495,8 +501,9 @@ export function listLibraryModels(): BlockbenchModelAsset[] {
             textureFileName: primaryTex?.name ?? m.textureFileName,
             textureWidth: primaryTex?.width ?? m.textureWidth,
             textureHeight: primaryTex?.height ?? m.textureHeight,
-            textures: validatedTextures,
-            animations: converted.animations,
+            textures: validatedTextures.length > 0 ? validatedTextures : m.textures,
+            animations:
+              converted.animations.length > 0 ? converted.animations : m.animations ?? [],
             boneCount: parsedJava.bones.length,
             cubeCount: parsedJava.totalCubes,
             updatedAt: new Date().toISOString(),
@@ -789,58 +796,79 @@ function parsePackageBufferToAsset(
     }
   }
 
-  // Auto-convert .bbmodel (Generic Model, Modded Entity, Java Block/Item, etc.) when archive has no .java
+  // Auto-convert .bbmodel when archive has no .java, OR auto-upgrade packages exported
+  // by older Blockbench plugin versions (< 1.2.0) that lacked per-face UV, multi-texture, or animations
   let convertedBbFormatId: string | null = null;
   let convertedBbFormatLabel: string | null = null;
   let convertedBbName: string | null = null;
 
-  if (!javaEntry && bbmodelEntry) {
+  const isLegacyPluginExport = Boolean(
+    (manifest?.exportedBy && /^ember_cosmetics@1\.[01]\./.test(manifest.exportedBy)) ||
+      (javaEntry && /Blockbench Plugin v1\.[01]\./.test(javaEntry.content))
+  );
+
+  if (bbmodelEntry && (!javaEntry || isLegacyPluginExport)) {
     try {
       const converted = convertBbmodelToJavaModel(bbmodelEntry.content, bbmodelEntry.fileName);
-      convertedBbFormatId = converted.sourceFormatId;
-      convertedBbFormatLabel = converted.sourceFormatLabel;
-      convertedBbName = converted.name;
-      for (const w of converted.warnings) {
-        extraIssues.push({ severity: 'warning', code: 'BBMODEL_CONVERSION_NOTE', message: w });
-      }
-      javaEntry = {
-        fileName: converted.javaFileName,
-        content: converted.javaSource,
-      };
-      if (collectedAnimations.length === 0 && converted.animations.length > 0) {
-        collectedAnimations = converted.animations;
-      }
-      if (collectedTextures.length === 0 && converted.textures.length > 0) {
-        for (const t of converted.textures) {
-          const decoded = decodeDataUrl(t.dataUrl);
-          if (!decoded) continue;
-          const imgCheck = inspectImageBuffer(decoded.buffer, false);
-          if (!imgCheck.valid) continue;
-          collectedTextures.push({
-            index: collectedTextures.length,
-            name: t.name,
-            dataUrl: `data:image/png;base64,${decoded.buffer.toString('base64')}`,
-            width: imgCheck.width ?? t.width,
-            height: imgCheck.height ?? t.height,
-            uvWidth: t.uvWidth,
-            uvHeight: t.uvHeight,
-          });
-          if (!textureEntry) {
-            textureEntry = {
-              fileName: t.name,
-              buffer: decoded.buffer,
-              width: imgCheck.width,
-              height: imgCheck.height,
-            };
+      const shouldUpgradeLegacy =
+        !javaEntry ||
+        !converted.boxUv ||
+        converted.textures.length > collectedTextures.length ||
+        converted.animations.length > collectedAnimations.length;
+
+      if (shouldUpgradeLegacy) {
+        convertedBbFormatId = converted.sourceFormatId;
+        convertedBbFormatLabel = converted.sourceFormatLabel;
+        convertedBbName = converted.name;
+        for (const w of converted.warnings) {
+          extraIssues.push({ severity: 'warning', code: 'BBMODEL_CONVERSION_NOTE', message: w });
+        }
+        javaEntry = {
+          fileName: converted.javaFileName,
+          content: converted.javaSource,
+        };
+        if (collectedAnimations.length === 0 && converted.animations.length > 0) {
+          collectedAnimations = converted.animations;
+        }
+        if (
+          converted.textures.length > 0 &&
+          (collectedTextures.length === 0 || converted.textures.length >= collectedTextures.length)
+        ) {
+          collectedTextures.length = 0;
+          textureEntry = null;
+          for (const t of converted.textures) {
+            const decoded = decodeDataUrl(t.dataUrl);
+            if (!decoded) continue;
+            const imgCheck = inspectImageBuffer(decoded.buffer, false);
+            if (!imgCheck.valid) continue;
+            collectedTextures.push({
+              index: collectedTextures.length,
+              name: t.name,
+              dataUrl: `data:image/png;base64,${decoded.buffer.toString('base64')}`,
+              width: imgCheck.width ?? t.width,
+              height: imgCheck.height ?? t.height,
+              uvWidth: t.uvWidth,
+              uvHeight: t.uvHeight,
+            });
+            if (!textureEntry) {
+              textureEntry = {
+                fileName: t.name,
+                buffer: decoded.buffer,
+                width: imgCheck.width,
+                height: imgCheck.height,
+              };
+            }
           }
         }
       }
     } catch (err) {
-      extraIssues.push({
-        severity: 'error',
-        code: 'BBMODEL_CONVERSION_FAILED',
-        message: `Could not convert ${bbmodelEntry.fileName}: ${err instanceof Error ? err.message : String(err)}`,
-      });
+      if (!javaEntry) {
+        extraIssues.push({
+          severity: 'error',
+          code: 'BBMODEL_CONVERSION_FAILED',
+          message: `Could not convert ${bbmodelEntry.fileName}: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
     }
   }
 
