@@ -104,6 +104,8 @@ export const LockerPage: React.FC<LockerPageProps> = ({
             category: item.category,
             previewColor: item.previewColor,
             textureDataUrl: item.textureDataUrl,
+            modelTextures: item.modelTextures ?? null,
+            modelAnimations: item.modelAnimations ?? null,
             javaModels: item.javaModels,
             modelTransform: item.modelTransform,
           }))

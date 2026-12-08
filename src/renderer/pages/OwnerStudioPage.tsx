@@ -41,6 +41,8 @@ import type {
   BlockbenchModelAsset,
   CosmeticCategory,
   CosmeticJavaModelFile,
+  CosmeticModelAnimation,
+  CosmeticModelTexture,
   CosmeticModelTransform,
   CosmeticRarity,
   CosmeticRigAnchor,
@@ -184,6 +186,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({
   const [checkoutUrl, setCheckoutUrl] = useState('');
   const [previewColor, setPreviewColor] = useState('#e53935');
   const [textureDataUrl, setTextureDataUrl] = useState<string | null>(null);
+  const [modelTextures, setModelTextures] = useState<CosmeticModelTexture[] | null>(null);
+  const [modelAnimations, setModelAnimations] = useState<CosmeticModelAnimation[] | null>(null);
   const [textureFileName, setTextureFileName] = useState<string | null>(null);
   const [textureDims, setTextureDims] = useState<{ w: number; h: number } | null>(null);
   const [catalogPhotoDataUrl, setCatalogPhotoDataUrl] = useState<string | null>(null);
@@ -283,6 +287,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({
     setSelectedModelId(model.id);
     setJavaModel(model.javaModel);
     setTextureDataUrl(model.textureDataUrl);
+    setModelTextures(model.textures ?? null);
+    setModelAnimations(model.animations ?? null);
     setTextureFileName(model.textureFileName);
     setTextureDims(
       model.textureWidth && model.textureHeight
@@ -335,6 +341,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({
     setCheckoutUrl('');
     setPreviewColor('#e53935');
     setTextureDataUrl(null);
+    setModelTextures(null);
+    setModelAnimations(null);
     setTextureFileName(null);
     setTextureDims(null);
     setCatalogPhotoDataUrl(null);
@@ -357,6 +365,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({
     setCheckoutUrl(item.checkoutUrl);
     setPreviewColor(item.previewColor);
     setTextureDataUrl(item.textureDataUrl);
+    setModelTextures(item.modelTextures ?? null);
+    setModelAnimations(item.modelAnimations ?? null);
     setTextureFileName(item.textureDataUrl ? `${item.name}.png` : null);
     setTextureDims(item.width && item.height ? { w: item.width, h: item.height } : null);
     setCatalogPhotoDataUrl(item.catalogPhotoDataUrl ?? null);
@@ -496,6 +506,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({
             checkoutUrl: checkoutUrl.trim(),
             previewColor,
             textureDataUrl,
+            modelTextures: modelTextures ?? undefined,
+            modelAnimations: modelAnimations ?? undefined,
             catalogPhotoDataUrl,
             modelId: selectedModelId,
             modelName: selectedLibraryModel?.name ?? null,
@@ -520,6 +532,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({
             checkoutUrl: checkoutUrl.trim(),
             previewColor,
             textureDataUrl,
+            modelTextures: modelTextures ?? undefined,
+            modelAnimations: modelAnimations ?? undefined,
             catalogPhotoDataUrl,
             modelId: selectedModelId,
             modelName: selectedLibraryModel?.name ?? null,
@@ -1658,6 +1672,8 @@ export const OwnerStudioPage: React.FC<OwnerStudioPageProps> = ({
                 cosmeticColor={previewColor}
                 javaModels={activeJavaModels}
                 modelTextureDataUrl={textureDataUrl}
+                modelTextures={modelTextures}
+                modelAnimations={modelAnimations}
                 modelTransform={javaModel ? modelTransform : null}
                 showRigGizmo={Boolean(javaModel && rigOpen && showRigGizmo)}
                 canvasHeight={310}

@@ -1263,6 +1263,8 @@ export const StorePage: React.FC<StorePageProps> = ({
                 cosmeticColor={selectedItem.previewColor}
                 javaModels={selectedItem.javaModels ?? null}
                 modelTextureDataUrl={selectedItem.textureDataUrl}
+                modelTextures={selectedItem.modelTextures ?? null}
+                modelAnimations={selectedItem.modelAnimations ?? null}
                 modelTransform={selectedItem.modelTransform ?? null}
                 canvasHeight={265}
               />

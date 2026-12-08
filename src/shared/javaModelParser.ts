@@ -9,6 +9,8 @@ export interface ParsedFaceUvRect {
   y: number;
   w: number;
   h: number;
+  textureIndex?: number;
+  rotation?: number; // 0 | 90 | 180 | 270
 }
 
 export type ParsedFaceSide = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
@@ -223,6 +225,24 @@ function stripJavaComments(src: string): string {
     .replace(/\/\/[^\n]*/g, '');
 }
 
+function toFaceUvRect(
+  side: ParsedFaceSide,
+  u0: number,
+  v0: number,
+  u1: number,
+  v1: number,
+  textureIndex?: number,
+  rotation?: number
+): ParsedFaceUvRect {
+  // Align Blockbench per-face UV coordinates with CapePreview3D's quad vertex order:
+  // - Side faces (north/south/west/east): p0 is right edge (u1), p1 is left edge (u0)
+  // - Cap faces (up/down): p0 is bottom edge (v1), p3 is top edge (v0)
+  if (side === 'top' || side === 'bottom') {
+    return { x: u0, y: v1, w: u1 - u0, h: v0 - v1, textureIndex, rotation };
+  }
+  return { x: u1, y: v0, w: u0 - u1, h: v1 - v0, textureIndex, rotation };
+}
+
 function parseEmberFaceUvsComment(payload: string): Partial<Record<ParsedFaceSide, ParsedFaceUvRect>> | undefined {
   const trimmed = payload.trim();
   if (!trimmed) return undefined;
@@ -230,8 +250,11 @@ function parseEmberFaceUvsComment(payload: string): Partial<Record<ParsedFaceSid
   const result: Partial<Record<ParsedFaceSide, ParsedFaceUvRect>> = {};
   let count = 0;
 
-  // Compact comma/quote-free format: "n=0:0:8:2 s=8:0:16:2 e=... w=... u=... d=..."
+  // Compact comma/quote-free format: "t=1 n=0:0:8:2^90@1 s=8:0:16:2 e=... w=... u=... d=..."
   if (!trimmed.startsWith('{')) {
+    const defaultTexMatch = trimmed.match(/\bt=(\d+)\b/);
+    const defaultTex = defaultTexMatch ? parseInt(defaultTexMatch[1], 10) : 0;
+
     const shortToSide: Record<string, ParsedFaceSide> = {
       n: 'front',
       s: 'back',
@@ -240,7 +263,8 @@ function parseEmberFaceUvsComment(payload: string): Partial<Record<ParsedFaceSid
       u: 'top',
       d: 'bottom',
     };
-    const tokenRe = /\b([nsweud])=(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?)/g;
+    const tokenRe =
+      /\b([nsweud])=(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?)(?:\^(\d+))?(?:@(\d+))?/g;
     let tm: RegExpExecArray | null;
     while ((tm = tokenRe.exec(trimmed)) !== null) {
       const side = shortToSide[tm[1]];
@@ -248,8 +272,10 @@ function parseEmberFaceUvsComment(payload: string): Partial<Record<ParsedFaceSid
       const v0 = Number(tm[3]);
       const u1 = Number(tm[4]);
       const v1 = Number(tm[5]);
+      const rot = tm[6] !== undefined ? parseInt(tm[6], 10) : 0;
+      const texIdx = tm[7] !== undefined ? parseInt(tm[7], 10) : defaultTex;
       if (side && Number.isFinite(u0) && Number.isFinite(v0) && Number.isFinite(u1) && Number.isFinite(v1)) {
-        result[side] = { x: u0, y: v0, w: u1 - u0, h: v1 - v0 };
+        result[side] = toFaceUvRect(side, u0, v0, u1, v1, texIdx, rot || undefined);
         count++;
       }
     }
@@ -276,7 +302,7 @@ function parseEmberFaceUvsComment(payload: string): Partial<Record<ParsedFaceSid
       const u1 = Number(arr[2]);
       const v1 = Number(arr[3]);
       if (Number.isFinite(u0) && Number.isFinite(v0) && Number.isFinite(u1) && Number.isFinite(v1)) {
-        result[side] = { x: u0, y: v0, w: u1 - u0, h: v1 - v0 };
+        result[side] = toFaceUvRect(side, u0, v0, u1, v1, 0);
         count++;
       }
     }

@@ -155,11 +155,11 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
     linkedItems: StoreCosmeticItem[];
   } | null>(null);
 
-  // Manual .java + .png Import Form State
+  // Manual .bbmodel / .java + multi-.png Import Form State
   const [manualName, setManualName] = useState('');
   const [manualType, setManualType] = useState<CosmeticCategory>('wings');
   const [manualJavaFile, setManualJavaFile] = useState<{ name: string; content: string } | null>(null);
-  const [manualTexFile, setManualTexFile] = useState<{ name: string; dataUrl: string } | null>(null);
+  const [manualTexFiles, setManualTexFiles] = useState<Array<{ name: string; dataUrl: string }>>([]);
   const [manualBbFile, setManualBbFile] = useState<{ name: string; content: string } | null>(null);
   const [manualErr, setManualErr] = useState<string | null>(null);
   const manualJavaRef = useRef<HTMLInputElement | null>(null);
@@ -327,7 +327,7 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
         (f.name.toLowerCase().endsWith('.json') && !f.name.toLowerCase().endsWith('.geo.json'))
     );
     const javaFile = files.find((f) => f.name.toLowerCase().endsWith('.java'));
-    const pngFile = files.find((f) => f.name.toLowerCase().endsWith('.png'));
+    const pngFiles = files.filter((f) => f.name.toLowerCase().endsWith('.png'));
 
     if (geoFile && !javaFile && !bbmodelFile) {
       setImportFeedback({
@@ -337,18 +337,21 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
       return;
     }
 
-    if (bbmodelFile || javaFile || pngFile) {
-      setImportingLabel(`Importing ${bbmodelFile?.name || javaFile?.name || pngFile?.name}...`);
+    if (bbmodelFile || javaFile || pngFiles.length > 0) {
+      setImportingLabel(`Importing ${bbmodelFile?.name || javaFile?.name || pngFiles[0]?.name}...`);
       try {
         const bbmodelContent = bbmodelFile ? await fileToText(bbmodelFile) : null;
         const javaContent = javaFile ? await fileToText(javaFile) : null;
-        const textureDataUrl = pngFile ? await fileToDataUrl(pngFile) : null;
+        const loadedPngs = await Promise.all(
+          pngFiles.map(async (f) => ({ name: f.name, dataUrl: await fileToDataUrl(f) }))
+        );
         const imported = await window.ember.models.importManualFiles({
           cosmeticType: javaFile || bbmodelFile ? 'wings' : 'cape',
           javaFileName: javaFile?.name ?? null,
           javaContent,
-          textureFileName: pngFile?.name ?? null,
-          textureDataUrl,
+          textureFileName: loadedPngs[0]?.name ?? null,
+          textureDataUrl: loadedPngs[0]?.dataUrl ?? null,
+          extraTextures: loadedPngs.slice(1),
           bbmodelFileName: bbmodelFile?.name ?? null,
           bbmodelContent,
         });
@@ -377,7 +380,7 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
   const handleManualImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setManualErr(null);
-    if (!manualJavaFile && !manualTexFile && !manualBbFile) {
+    if (!manualJavaFile && manualTexFiles.length === 0 && !manualBbFile) {
       setManualErr(
         'Select a Blockbench .bbmodel / .json model, a .java EntityModel, or a 2:1 cape .png texture.'
       );
@@ -390,15 +393,16 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
         cosmeticType: manualType,
         javaFileName: manualJavaFile?.name ?? null,
         javaContent: manualJavaFile?.content ?? null,
-        textureFileName: manualTexFile?.name ?? null,
-        textureDataUrl: manualTexFile?.dataUrl ?? null,
+        textureFileName: manualTexFiles[0]?.name ?? null,
+        textureDataUrl: manualTexFiles[0]?.dataUrl ?? null,
+        extraTextures: manualTexFiles.slice(1),
         bbmodelFileName: manualBbFile?.name ?? null,
         bbmodelContent: manualBbFile?.content ?? null,
       });
       setShowManualModal(false);
       setManualName('');
       setManualJavaFile(null);
-      setManualTexFile(null);
+      setManualTexFiles([]);
       setManualBbFile(null);
       await refreshAll(imported.id);
       setImportFeedback({
@@ -992,6 +996,8 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
                 cosmeticCategory={selectedModel.cosmeticType}
                 javaModels={selectedModel.javaModel ? [selectedModel.javaModel] : []}
                 modelTextureDataUrl={selectedModel.textureDataUrl}
+                modelTextures={selectedModel.textures ?? null}
+                modelAnimations={selectedModel.animations ?? null}
                 modelTransform={selectedModel.javaModel ? selectedModel.defaultTransform : null}
                 canvasHeight={280}
                 onCaptureSnapshot={async (dataUrl) => {
@@ -1101,7 +1107,9 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
                   </div>
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ fontWeight: 600 }}>
-                      {selectedModel.textureFileName || 'No PNG texture attached'}
+                      {selectedModel.textures && selectedModel.textures.length > 1
+                        ? `${selectedModel.textures.length} Textures (${selectedModel.textures.map((t) => t.name).join(', ')})`
+                        : selectedModel.textureFileName || 'No PNG texture attached'}
                     </div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
                       {selectedModel.textureWidth && selectedModel.textureHeight
@@ -1113,6 +1121,51 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {selectedModel.textures && selectedModel.textures.length > 1 && (
+                  <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    {selectedModel.textures.map((tex) => (
+                      <div
+                        key={`${tex.index}-${tex.name}`}
+                        className="row"
+                        style={{
+                          gap: 6,
+                          padding: '3px 7px',
+                          borderRadius: 6,
+                          background: '#0a0607',
+                          border: '1px solid var(--border-color)',
+                          fontSize: 11,
+                        }}
+                      >
+                        <img
+                          src={tex.dataUrl}
+                          alt={tex.name}
+                          style={{
+                            width: 18,
+                            height: 18,
+                            objectFit: 'contain',
+                            imageRendering: 'pixelated',
+                          }}
+                        />
+                        <span>
+                          #{tex.index} {tex.name}
+                          {tex.width && tex.height ? ` (${tex.width}×${tex.height})` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {selectedModel.animations && selectedModel.animations.length > 0 && (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    Animations:{' '}
+                    <strong style={{ color: 'var(--text-primary)' }}>
+                      {selectedModel.animations
+                        .map((a) => `${a.name} (${a.length.toFixed(2)}s, ${a.loop})`)
+                        .join(', ')}
+                    </strong>
+                  </div>
+                )}
 
                 <div
                   style={{
@@ -1464,23 +1517,29 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
               </button>
             </div>
 
-            {/* .png Picker */}
+            {/* .png Picker (supports multiple PNG textures) */}
             <div className="card-elevated row-between" style={{ gap: 10 }}>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>Texture File (.png)</div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>Texture File(s) (.png)</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  {manualTexFile ? manualTexFile.name : 'UV texture PNG (or 2:1 cape PNG)'}
+                  {manualTexFiles.length > 0
+                    ? manualTexFiles.map((t) => t.name).join(', ')
+                    : 'Optional if .bbmodel embeds textures — select 1 or multiple PNGs'}
                 </div>
               </div>
               <input
                 ref={manualTexRef}
                 type="file"
                 accept="image/png,.png"
+                multiple
                 style={{ display: 'none' }}
                 onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (f) {
-                    setManualTexFile({ name: f.name, dataUrl: await fileToDataUrl(f) });
+                  const list = e.target.files ? Array.from(e.target.files) : [];
+                  if (list.length > 0) {
+                    const loaded = await Promise.all(
+                      list.map(async (f) => ({ name: f.name, dataUrl: await fileToDataUrl(f) }))
+                    );
+                    setManualTexFiles(loaded);
                   }
                   e.target.value = '';
                 }}
@@ -1490,7 +1549,7 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
                 className="btn btn-sm"
                 onClick={() => manualTexRef.current?.click()}
               >
-                <Upload size={12} /> {manualTexFile ? 'Change' : 'Pick .png'}
+                <Upload size={12} /> {manualTexFiles.length > 0 ? 'Change' : 'Pick .png(s)'}
               </button>
             </div>
 

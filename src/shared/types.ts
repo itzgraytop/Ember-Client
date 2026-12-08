@@ -431,6 +431,36 @@ export interface ScannedCosmeticZip {
   warnings: string[];
 }
 
+export interface CosmeticModelTexture {
+  index: number;
+  name: string;
+  dataUrl: string;
+  width?: number;
+  height?: number;
+  uvWidth?: number;
+  uvHeight?: number;
+}
+
+export interface CosmeticAnimationKeyframe {
+  time: number; // seconds
+  value: [number, number, number];
+  interpolation?: 'linear' | 'catmullrom' | 'bezier' | 'step';
+}
+
+export interface CosmeticBoneAnimation {
+  boneName: string;
+  rotation?: CosmeticAnimationKeyframe[];
+  position?: CosmeticAnimationKeyframe[];
+  scale?: CosmeticAnimationKeyframe[];
+}
+
+export interface CosmeticModelAnimation {
+  name: string;
+  length: number; // seconds
+  loop: 'loop' | 'once' | 'hold';
+  bones: CosmeticBoneAnimation[];
+}
+
 export interface StoreCosmeticItem {
   id: string;
   name: string;
@@ -442,7 +472,9 @@ export interface StoreCosmeticItem {
   published: boolean;
   featured: boolean;
   checkoutUrl: string; // Optional real payment link (Stripe / Tebex / Ko-fi / etc.)
-  textureDataUrl: string | null; // Validated PNG for capes or 3D model UV texture
+  textureDataUrl: string | null; // Validated PNG for capes or primary 3D model UV texture
+  modelTextures?: CosmeticModelTexture[]; // All textures for multi-texture Blockbench models
+  modelAnimations?: CosmeticModelAnimation[]; // Keyframe animations imported from Blockbench
   catalogPhotoDataUrl?: string | null; // Optional custom Store Catalog display photo
   previewColor: string;
   width?: number;
@@ -534,6 +566,8 @@ export interface BlockbenchModelAsset {
   textureFileName: string | null;
   textureWidth?: number;
   textureHeight?: number;
+  textures?: CosmeticModelTexture[];
+  animations?: CosmeticModelAnimation[];
   thumbnailDataUrl: string | null;
   hasBbmodelSource: boolean;
   bbmodelFileName?: string | null;
@@ -563,6 +597,7 @@ export interface ManualModelImportInput {
   javaContent?: string | null;
   textureFileName?: string | null;
   textureDataUrl?: string | null;
+  extraTextures?: Array<{ name: string; dataUrl: string }>;
   thumbnailDataUrl?: string | null;
   bbmodelFileName?: string | null;
   bbmodelContent?: string | null;

@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Camera, Footprints, RotateCcw, User } from 'lucide-react';
 import type {
+  CosmeticAnimationKeyframe,
   CosmeticCategory,
   CosmeticJavaModelFile,
+  CosmeticModelAnimation,
+  CosmeticModelTexture,
   CosmeticModelTransform,
 } from '../../shared/types';
 import {
@@ -17,6 +20,8 @@ export interface EquippedCosmeticLayer {
   category: CosmeticCategory;
   previewColor?: string | null;
   textureDataUrl?: string | null;
+  modelTextures?: CosmeticModelTexture[] | null;
+  modelAnimations?: CosmeticModelAnimation[] | null;
   javaModels?: CosmeticJavaModelFile[] | null;
   modelTransform?: CosmeticModelTransform | null;
 }
@@ -31,6 +36,8 @@ interface CapePreview3DProps {
   cosmeticColor?: string | null;
   javaModels?: CosmeticJavaModelFile[] | null;
   modelTextureDataUrl?: string | null;
+  modelTextures?: CosmeticModelTexture[] | null;
+  modelAnimations?: CosmeticModelAnimation[] | null;
   modelTransform?: CosmeticModelTransform | null;
   equippedCosmetics?: EquippedCosmeticLayer[];
   showRigGizmo?: boolean;
@@ -134,7 +141,8 @@ function drawTexturedQuad(
   p0: { x: number; y: number },
   p1: { x: number; y: number },
   p2: { x: number; y: number },
-  p3: { x: number; y: number }
+  p3: { x: number; y: number },
+  uvRotDeg = 0
 ) {
   if (Math.abs(sw) < 1e-4 || Math.abs(sh) < 1e-4) return;
   const cx = (p0.x + p1.x + p2.x + p3.x) / 4;
@@ -191,8 +199,20 @@ function drawTexturedQuad(
     ctx.restore();
   };
 
-  drawTri(q0.x, q0.y, sx, sy, q1.x, q1.y, sx + sw, sy, q2.x, q2.y, sx + sw, sy + sh);
-  drawTri(q0.x, q0.y, sx, sy, q2.x, q2.y, sx + sw, sy + sh, q3.x, q3.y, sx, sy + sh);
+  const corners: Array<[number, number]> = [
+    [sx, sy],
+    [sx + sw, sy],
+    [sx + sw, sy + sh],
+    [sx, sy + sh],
+  ];
+  const steps = (((Math.round(uvRotDeg / 90) % 4) + 4) % 4);
+  const c0 = corners[(0 + steps) % 4];
+  const c1 = corners[(1 + steps) % 4];
+  const c2 = corners[(2 + steps) % 4];
+  const c3 = corners[(3 + steps) % 4];
+
+  drawTri(q0.x, q0.y, c0[0], c0[1], q1.x, q1.y, c1[0], c1[1], q2.x, q2.y, c2[0], c2[1]);
+  drawTri(q0.x, q0.y, c0[0], c0[1], q2.x, q2.y, c2[0], c2[1], q3.x, q3.y, c3[0], c3[1]);
 }
 
 /**
@@ -227,25 +247,130 @@ function mcBoxUvs(
   };
 }
 
+interface BoneAnimDelta {
+  rotRad: [number, number, number];
+  posMc: [number, number, number];
+  scale: [number, number, number];
+}
+
+function catmullRom1D(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
+function sampleAnimChannel(
+  keyframes: CosmeticAnimationKeyframe[] | undefined,
+  timeSec: number,
+  defaultVal: [number, number, number]
+): [number, number, number] {
+  if (!keyframes || keyframes.length === 0) return defaultVal;
+  if (keyframes.length === 1 || timeSec <= keyframes[0].time) return keyframes[0].value;
+  const last = keyframes[keyframes.length - 1];
+  if (timeSec >= last.time) return last.value;
+
+  let idx = 0;
+  for (let i = 0; i < keyframes.length - 1; i++) {
+    if (timeSec >= keyframes[i].time && timeSec <= keyframes[i + 1].time) {
+      idx = i;
+      break;
+    }
+  }
+  const k1 = keyframes[idx];
+  const k2 = keyframes[idx + 1];
+  const dt = Math.max(1e-6, k2.time - k1.time);
+  const rawT = Math.max(0, Math.min(1, (timeSec - k1.time) / dt));
+
+  if (k1.interpolation === 'step') {
+    return k1.value;
+  }
+
+  if (k1.interpolation === 'catmullrom' && keyframes.length >= 3) {
+    const k0 = keyframes[Math.max(0, idx - 1)];
+    const k3 = keyframes[Math.min(keyframes.length - 1, idx + 2)];
+    return [
+      catmullRom1D(k0.value[0], k1.value[0], k2.value[0], k3.value[0], rawT),
+      catmullRom1D(k0.value[1], k1.value[1], k2.value[1], k3.value[1], rawT),
+      catmullRom1D(k0.value[2], k1.value[2], k2.value[2], k3.value[2], rawT),
+    ];
+  }
+
+  const t = k1.interpolation === 'bezier' ? rawT * rawT * (3 - 2 * rawT) : rawT;
+  return [
+    k1.value[0] + (k2.value[0] - k1.value[0]) * t,
+    k1.value[1] + (k2.value[1] - k1.value[1]) * t,
+    k1.value[2] + (k2.value[2] - k1.value[2]) * t,
+  ];
+}
+
+function evaluateAnimationBoneDeltas(
+  anim: CosmeticModelAnimation | null | undefined,
+  elapsedSec: number
+): Map<string, BoneAnimDelta> | null {
+  if (!anim || !Array.isArray(anim.bones) || anim.bones.length === 0) return null;
+  const len = Math.max(0.05, anim.length || 1);
+  const t =
+    anim.loop === 'loop'
+      ? ((elapsedSec % len) + len) % len
+      : Math.min(len, Math.max(0, elapsedSec));
+  const d2r = Math.PI / 180;
+  const map = new Map<string, BoneAnimDelta>();
+  for (const b of anim.bones) {
+    const rotDeg = sampleAnimChannel(b.rotation, t, [0, 0, 0]);
+    const posBb = sampleAnimChannel(b.position, t, [0, 0, 0]);
+    const scale = sampleAnimChannel(b.scale, t, [1, 1, 1]);
+    // Convert Blockbench (+Y up) animation deltas into Minecraft ModelPart (+Y down) space
+    const delta: BoneAnimDelta = {
+      rotRad: [-rotDeg[0] * d2r, rotDeg[1] * d2r, -rotDeg[2] * d2r],
+      posMc: [posBb[0], -posBb[1], posBb[2]],
+      scale,
+    };
+    const key = b.boneName.trim().toLowerCase();
+    map.set(key, delta);
+    map.set(key.replace(/[^a-z0-9_]/g, '_'), delta);
+  }
+  return map;
+}
+
 /**
- * Evaluates a point through a bone and all of its ancestor bones up to the root.
+ * Evaluates a point through a bone and all of its ancestor bones up to the root,
+ * optionally applying active Blockbench keyframe animation deltas per bone.
  */
 function transformPointThroughBoneChain(
   localPt: Vec3,
   bone: ParsedJavaBone,
-  boneByVar: Map<string, ParsedJavaBone>
+  boneByVar: Map<string, ParsedJavaBone>,
+  boneAnimMap?: Map<string, BoneAnimDelta> | null
 ): Vec3 {
   let pt: Vec3 = { ...localPt };
   let cur: ParsedJavaBone | undefined = bone;
   const visited = new Set<string>();
   while (cur && !visited.has(cur.varName)) {
     visited.add(cur.varName);
-    const [rx, ry, rz] = cur.rotation;
+    const animDelta =
+      boneAnimMap?.get(cur.id.trim().toLowerCase()) ??
+      boneAnimMap?.get(cur.varName.trim().toLowerCase());
+    if (animDelta) {
+      pt = {
+        x: pt.x * animDelta.scale[0],
+        y: pt.y * animDelta.scale[1],
+        z: pt.z * animDelta.scale[2],
+      };
+    }
+    const rx = cur.rotation[0] + (animDelta?.rotRad[0] ?? 0);
+    const ry = cur.rotation[1] + (animDelta?.rotRad[1] ?? 0);
+    const rz = cur.rotation[2] + (animDelta?.rotRad[2] ?? 0);
     pt = rotateLocal(pt, rx, ry, rz);
     pt = {
-      x: pt.x + cur.pivot[0],
-      y: pt.y + cur.pivot[1],
-      z: pt.z + cur.pivot[2],
+      x: pt.x + cur.pivot[0] + (animDelta?.posMc[0] ?? 0),
+      y: pt.y + cur.pivot[1] + (animDelta?.posMc[1] ?? 0),
+      z: pt.z + cur.pivot[2] + (animDelta?.posMc[2] ?? 0),
     };
     cur = cur.parentVar ? boneByVar.get(cur.parentVar) : undefined;
   }
@@ -262,6 +387,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
   cosmeticColor,
   javaModels,
   modelTextureDataUrl,
+  modelTextures,
+  modelAnimations,
   modelTransform,
   equippedCosmetics,
   showRigGizmo = false,
@@ -329,12 +456,20 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     if (isMultiMode) {
       return (equippedCosmetics ?? []).map((item) => {
         const parsed = parseFirstJava(item.javaModels);
+        const textures: CosmeticModelTexture[] =
+          item.modelTextures && item.modelTextures.length > 0
+            ? item.modelTextures
+            : item.textureDataUrl
+              ? [{ index: 0, name: 'texture.png', dataUrl: item.textureDataUrl }]
+              : [];
         return {
           id: item.id,
           name: item.name,
           category: item.category,
           color: item.previewColor || '#dc2626',
-          textureDataUrl: item.textureDataUrl ?? null,
+          textureDataUrl: item.textureDataUrl ?? textures[0]?.dataUrl ?? null,
+          textures,
+          animations: item.modelAnimations ?? [],
           capeDataUrl: item.category === 'cape' && !parsed ? item.textureDataUrl ?? null : null,
           parsedJava: parsed,
           bounds: parsed ? computeBounds(parsed) : null,
@@ -345,13 +480,21 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
 
     const parsed = parseFirstJava(javaModels);
     if (!parsed && !capeDataUrl && !cosmeticCategory) return [];
+    const singleTextures: CosmeticModelTexture[] =
+      modelTextures && modelTextures.length > 0
+        ? modelTextures
+        : modelTextureDataUrl
+          ? [{ index: 0, name: 'texture.png', dataUrl: modelTextureDataUrl }]
+          : [];
     return [
       {
         id: 'single-preview',
         name: capeName || 'Preview',
         category: cosmeticCategory ?? (capeDataUrl ? 'cape' : ('custom' as CosmeticCategory)),
         color: cosmeticColor || '#dc2626',
-        textureDataUrl: modelTextureDataUrl ?? null,
+        textureDataUrl: modelTextureDataUrl ?? singleTextures[0]?.dataUrl ?? null,
+        textures: singleTextures,
+        animations: modelAnimations ?? [],
         capeDataUrl: capeDataUrl ?? null,
         parsedJava: parsed,
         bounds: parsed ? computeBounds(parsed) : null,
@@ -366,12 +509,20 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     cosmeticCategory,
     cosmeticColor,
     modelTextureDataUrl,
+    modelTextures,
+    modelAnimations,
     modelTransform,
     capeName,
   ]);
 
   const parsedJavaModel = parsedLayers.find((l) => l.parsedJava)?.parsedJava ?? null;
   const hasJava3dModel = parsedLayers.some((l) => Boolean(l.parsedJava && l.parsedJava.totalCubes > 0));
+  const singleAnims = !isMultiMode ? parsedLayers[0]?.animations ?? [] : [];
+  const [selectedAnimIdx, setSelectedAnimIdx] = useState(0);
+
+  useEffect(() => {
+    setSelectedAnimIdx(0);
+  }, [singleAnims.length, capeName]);
 
   const isBackItem =
     !isMultiMode &&
@@ -386,6 +537,9 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
   const [walking, setWalking] = useState(true);
   const [showPlayer, setShowPlayer] = useState(true);
   const [layerImages, setLayerImages] = useState<Record<string, HTMLImageElement>>({});
+  const [layerTexSlots, setLayerTexSlots] = useState<
+    Record<string, Array<{ img: HTMLImageElement; uvWidth?: number; uvHeight?: number }>>
+  >({});
   const [skinImg, setSkinImg] = useState<HTMLImageElement | null>(null);
   const [skinSlim, setSkinSlim] = useState(false);
   const [loadedSkinName, setLoadedSkinName] = useState<string | null>(null);
@@ -402,41 +556,95 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     }
   }, [isMultiMode, isBackItem, hasJava3dModel]);
 
-  // Load textures (cape PNGs & .java UV PNGs) for all active cosmetic layers
+  // Load ALL textures (cape PNGs & multi-texture Blockbench PNGs) for all active cosmetic layers
   const textureKeySignature = useMemo(
     () =>
       parsedLayers
-        .map((l) => `${l.id}:${l.capeDataUrl || l.textureDataUrl || ''}`)
+        .map(
+          (l) =>
+            `${l.id}:${l.capeDataUrl || ''}:${l.textures
+              .map(
+                (t) =>
+                  `${t.index}:${t.uvWidth || 0}x${t.uvHeight || 0}:${t.dataUrl.length}:${t.dataUrl.slice(-24)}`
+              )
+              .join(',')}`
+        )
         .join('|'),
     [parsedLayers]
   );
 
   useEffect(() => {
     let cancelled = false;
-    const targets = parsedLayers
-      .map((l) => ({ id: l.id, url: l.capeDataUrl || l.textureDataUrl }))
-      .filter((t): t is { id: string; url: string } => Boolean(t.url));
+    const targets: Array<{
+      layerId: string;
+      texIdx: number;
+      url: string;
+      uvWidth?: number;
+      uvHeight?: number;
+    }> = [];
+
+    for (const l of parsedLayers) {
+      if (l.capeDataUrl) {
+        targets.push({ layerId: l.id, texIdx: 0, url: l.capeDataUrl });
+      } else if (l.textures.length > 0) {
+        for (let i = 0; i < l.textures.length; i++) {
+          const t = l.textures[i];
+          if (t?.dataUrl) {
+            targets.push({
+              layerId: l.id,
+              texIdx: i,
+              url: t.dataUrl,
+              uvWidth: t.uvWidth,
+              uvHeight: t.uvHeight,
+            });
+          }
+        }
+      } else if (l.textureDataUrl) {
+        targets.push({ layerId: l.id, texIdx: 0, url: l.textureDataUrl });
+      }
+    }
 
     if (targets.length === 0) {
       setLayerImages({});
+      setLayerTexSlots({});
       return;
     }
 
-    const loaded: Record<string, HTMLImageElement> = {};
-    let remaining = targets.length;
+    const loadedPrimary: Record<string, HTMLImageElement> = {};
+    const loadedSlots: Record<
+      string,
+      Array<{ img: HTMLImageElement; uvWidth?: number; uvHeight?: number }>
+    > = {};
+
+    const publish = () => {
+      if (cancelled) return;
+      setLayerImages({ ...loadedPrimary });
+      const copy: Record<
+        string,
+        Array<{ img: HTMLImageElement; uvWidth?: number; uvHeight?: number }>
+      > = {};
+      for (const [k, arr] of Object.entries(loadedSlots)) {
+        copy[k] = [...arr];
+      }
+      setLayerTexSlots(copy);
+    };
 
     for (const t of targets) {
       const img = new Image();
       img.onload = () => {
         if (cancelled) return;
-        loaded[t.id] = img;
-        remaining--;
-        setLayerImages({ ...loaded });
+        if (t.texIdx === 0) loadedPrimary[t.layerId] = img;
+        if (!loadedSlots[t.layerId]) loadedSlots[t.layerId] = [];
+        loadedSlots[t.layerId][t.texIdx] = {
+          img,
+          uvWidth: t.uvWidth,
+          uvHeight: t.uvHeight,
+        };
+        publish();
       };
       img.onerror = () => {
         if (cancelled) return;
-        remaining--;
-        if (remaining <= 0) setLayerImages({ ...loaded });
+        publish();
       };
       img.src = t.url;
     }
@@ -505,6 +713,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
 
+      const elapsedSec = walking ? (now - start) * 0.001 : 0;
       const t = walking ? (now - start) * 0.004 : 0;
       const limbSwing = walking ? Math.sin(t) * 0.45 : 0;
       const capeLift = walking ? 0.25 + Math.abs(Math.sin(t)) * 0.14 : 0.16;
@@ -711,6 +920,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
         capeFace?: 'front' | 'back';
         skinUv?: UvRect;
         modelUv?: UvRect;
+        modelUvRot?: number;
         modelImg?: HTMLImageElement | null;
         modelScaleX?: number;
         modelScaleY?: number;
@@ -914,11 +1124,16 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           rigGizmoWorld = rotateCamera(gizmoPt, pitch, yaw);
         }
 
-        const texImg = layerImages[layer.id] ?? null;
-        const mTexW = layerJava.textureWidth || texImg?.width || 64;
-        const mTexH = layerJava.textureHeight || texImg?.height || 64;
-        const mScaleX = texImg ? texImg.width / mTexW : 1;
-        const mScaleY = texImg ? texImg.height / mTexH : 1;
+        const activeAnim =
+          walking && layer.animations.length > 0
+            ? layer.animations[
+                !isMultiMode ? Math.min(selectedAnimIdx, layer.animations.length - 1) : 0
+              ]
+            : null;
+        const boneAnimMap = evaluateAnimationBoneDeltas(activeAnim, elapsedSec);
+
+        const texSlots = layerTexSlots[layer.id] ?? [];
+        const fallbackImg = texSlots[0]?.img ?? layerImages[layer.id] ?? null;
 
         for (const bone of layerJava.bones) {
           for (const cube of bone.cubes) {
@@ -944,7 +1159,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             ];
 
             const worldVerts = localVerts.map((lv) => {
-              const p = transformPointThroughBoneChain(lv, bone, boneByVar);
+              const p = transformPointThroughBoneChain(lv, bone, boneByVar, boneAnimMap);
               return rotateCamera(transformRiggedPoint(p), pitch, yaw);
             });
 
@@ -960,8 +1175,26 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
               const p3 = projected[i3];
 
               const cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
-              const isFlat = sw === 0 || sh === 0 || sd === 0;
-              if (!isFlat && cross <= 0) continue;
+              // Always backface-cull (flat planes already have opposite-wound front & back faces,
+              // so culling prevents back textures from overwriting front textures and skips 0-area edges)
+              if (cross <= 0) continue;
+
+              const faceUv = uvs[fd.side];
+              const texIdx = cube.faceUvs?.[fd.side]?.textureIndex ?? 0;
+              const slot = texSlots[texIdx] ?? texSlots[0];
+              const faceImg = slot?.img ?? fallbackImg;
+              const uvW =
+                slot?.uvWidth ||
+                (texIdx === 0 ? layerJava.textureWidth : faceImg?.width) ||
+                faceImg?.width ||
+                64;
+              const uvH =
+                slot?.uvHeight ||
+                (texIdx === 0 ? layerJava.textureHeight : faceImg?.height) ||
+                faceImg?.height ||
+                64;
+              const faceScaleX = faceImg ? faceImg.width / uvW : 1;
+              const faceScaleY = faceImg ? faceImg.height / uvH : 1;
 
               const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - 0.1;
               const fill =
@@ -977,12 +1210,13 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
                 pts: [p0, p1, p2, p3],
                 avgDepth,
                 fill,
-                stroke: texImg ? 'transparent' : 'rgba(0,0,0,0.3)',
+                stroke: faceImg ? 'transparent' : 'rgba(0,0,0,0.3)',
                 alpha: 1,
-                modelUv: uvs[fd.side],
-                modelImg: texImg,
-                modelScaleX: mScaleX,
-                modelScaleY: mScaleY,
+                modelUv: faceUv,
+                modelUvRot: cube.faceUvs?.[fd.side]?.rotation ?? 0,
+                modelImg: faceImg,
+                modelScaleX: faceScaleX,
+                modelScaleY: faceScaleY,
               });
             }
           }
@@ -1015,7 +1249,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             f.pts[0],
             f.pts[1],
             f.pts[2],
-            f.pts[3]
+            f.pts[3],
+            f.modelUvRot ?? 0
           );
         } else if (f.capeFace && activeCapeImg) {
           const scaleX = activeCapeImg.width / 64;
@@ -1112,6 +1347,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
     isMultiMode,
     parsedLayers,
     layerImages,
+    layerTexSlots,
+    selectedAnimIdx,
     skinImg,
     skinSlim,
     cosmeticColor,
@@ -1173,11 +1410,30 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
           >
             Front
           </button>
+          {singleAnims.length > 1 && (
+            <select
+              className="select"
+              aria-label="Select Blockbench animation"
+              style={{ width: 'auto', padding: '3px 7px', fontSize: 11.5, height: 26 }}
+              value={selectedAnimIdx}
+              onChange={(e) => setSelectedAnimIdx(Number(e.target.value) || 0)}
+            >
+              {singleAnims.map((a, idx) => (
+                <option key={`${a.name}-${idx}`} value={idx}>
+                  Anim: {a.name}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             className={`btn btn-sm ${walking ? 'btn-primary' : ''}`}
             onClick={() => setWalking((v) => !v)}
-            title="Toggle animation"
+            title={
+              singleAnims.length > 0
+                ? `Toggle Blockbench animation (${singleAnims[selectedAnimIdx]?.name ?? 'animation'})`
+                : 'Toggle animation'
+            }
           >
             <Footprints size={13} />
           </button>
@@ -1252,14 +1508,24 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
       />
 
       {!isMultiMode && hasJava3dModel && parsedJavaModel && (
-        <div className="row-between" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+        <div
+          className="row-between"
+          style={{ fontSize: 11, color: 'var(--text-secondary)', flexWrap: 'wrap', gap: 4 }}
+        >
           <span>
             <code>{parsedJavaModel.className}.java</code> • {parsedJavaModel.bones.length} bones •{' '}
             {parsedJavaModel.totalCubes} cuboids
+            {singleAnims.length > 0
+              ? ` • ${singleAnims.length} anim (${singleAnims[selectedAnimIdx]?.name})`
+              : ''}
           </span>
           <span>
             UV {parsedJavaModel.textureWidth}×{parsedJavaModel.textureHeight}
-            {layerImages['single-preview'] ? ' • Textured' : ' • No PNG'}
+            {parsedLayers[0]?.textures.length
+              ? ` • ${parsedLayers[0].textures.length} ${parsedLayers[0].textures.length === 1 ? 'texture' : 'textures'}`
+              : layerImages['single-preview']
+                ? ' • Textured'
+                : ' • No PNG'}
           </span>
         </div>
       )}

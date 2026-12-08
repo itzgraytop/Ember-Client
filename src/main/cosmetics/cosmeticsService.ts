@@ -6,6 +6,8 @@ import type {
   CosmeticCategory,
   CosmeticCategoryDef,
   CosmeticJavaModelFile,
+  CosmeticModelAnimation,
+  CosmeticModelTexture,
   CosmeticModelTransform,
   CosmeticRarity,
   CosmeticRarityDef,
@@ -53,6 +55,8 @@ export interface CreateStoreItemInput {
   featured: boolean;
   checkoutUrl?: string;
   textureDataUrl?: string | null;
+  modelTextures?: CosmeticModelTexture[];
+  modelAnimations?: CosmeticModelAnimation[];
   catalogPhotoDataUrl?: string | null;
   previewColor?: string;
   sourceZipName?: string;
@@ -73,6 +77,8 @@ export interface UpdateStoreItemInput {
   featured?: boolean;
   checkoutUrl?: string;
   textureDataUrl?: string | null;
+  modelTextures?: CosmeticModelTexture[];
+  modelAnimations?: CosmeticModelAnimation[];
   catalogPhotoDataUrl?: string | null;
   previewColor?: string;
   sourceZipName?: string;
@@ -697,6 +703,9 @@ export async function createStoreItem(
     featured: Boolean(input.featured),
     checkoutUrl,
     textureDataUrl: tex.textureDataUrl,
+    modelTextures: input.modelTextures && input.modelTextures.length > 0 ? input.modelTextures : undefined,
+    modelAnimations:
+      input.modelAnimations && input.modelAnimations.length > 0 ? input.modelAnimations : undefined,
     catalogPhotoDataUrl,
     previewColor: input.previewColor || '#dc2626',
     width: tex.width,
@@ -801,6 +810,10 @@ export async function updateStoreItem(
     modelId: input.modelId !== undefined ? input.modelId : current.modelId,
     modelName: input.modelName !== undefined ? input.modelName : current.modelName,
     javaModels: input.javaModels !== undefined ? input.javaModels : current.javaModels,
+    modelTextures:
+      input.modelTextures !== undefined ? input.modelTextures : current.modelTextures,
+    modelAnimations:
+      input.modelAnimations !== undefined ? input.modelAnimations : current.modelAnimations,
     modelTransform:
       input.modelTransform !== undefined ? input.modelTransform : current.modelTransform,
     ...texInfo,

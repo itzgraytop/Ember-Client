@@ -10,7 +10,7 @@
  */
 (function () {
   const PLUGIN_ID = 'ember_cosmetics';
-  const PLUGIN_VERSION = '1.1.0';
+  const PLUGIN_VERSION = '1.2.0';
   const SCHEMA_VERSION = 1;
   const BRIDGE_BASE_URL = 'http://127.0.0.1:47821';
   const STORAGE_KEY_TOKEN = 'ember_cosmetics_bridge_token';
@@ -204,7 +204,37 @@
     };
   }
 
-  function extractCubeFaceUvs(cube) {
+  function buildTextureIndexLookup() {
+    const textures = Array.isArray(Texture.all) ? Texture.all : [];
+    const byKey = new Map();
+    textures.forEach((tex, idx) => {
+      if (!tex) return;
+      byKey.set(String(idx), idx);
+      if (tex.id !== undefined && tex.id !== null) byKey.set(String(tex.id), idx);
+      if (tex.uuid) byKey.set(String(tex.uuid), idx);
+    });
+    return { textures, byKey };
+  }
+
+  function resolveFaceTexIndex(rawTex, byKey, total) {
+    if (rawTex === null || rawTex === undefined) return 0;
+    if (typeof rawTex === 'number' && Number.isFinite(rawTex)) {
+      const idx = Math.max(0, Math.floor(rawTex));
+      return total > 0 ? Math.min(idx, total - 1) : idx;
+    }
+    if (typeof rawTex === 'string') {
+      const clean = rawTex.trim().replace(/^#/, '');
+      if (byKey.has(clean)) return byKey.get(clean);
+      const n = Number(clean);
+      if (Number.isFinite(n) && n >= 0) {
+        const idx = Math.floor(n);
+        return total > 0 ? Math.min(idx, total - 1) : idx;
+      }
+    }
+    return 0;
+  }
+
+  function extractCubeFaceUvs(cube, texByKey, totalTextures) {
     if (!cube || !cube.faces || typeof cube.faces !== 'object') return null;
     const dirs = ['north', 'south', 'east', 'west', 'up', 'down'];
     const out = {};
@@ -214,11 +244,111 @@
       if (!f || !Array.isArray(f.uv) || f.uv.length < 4) continue;
       const u0 = Number(f.uv[0]), v0 = Number(f.uv[1]), u1 = Number(f.uv[2]), v1 = Number(f.uv[3]);
       if (Number.isFinite(u0) && Number.isFinite(v0) && Number.isFinite(u1) && Number.isFinite(v1)) {
-        out[dir] = [Number(u0.toFixed(3)), Number(v0.toFixed(3)), Number(u1.toFixed(3)), Number(v1.toFixed(3))];
+        const rotRaw = Number(f.rotation) || 0;
+        const rotNorm = (((Math.round(rotRaw / 90) * 90) % 360) + 360) % 360;
+        out[dir] = {
+          uv: [Number(u0.toFixed(3)), Number(v0.toFixed(3)), Number(u1.toFixed(3)), Number(v1.toFixed(3))],
+          rotation: rotNorm !== 0 ? rotNorm : 0,
+          textureIndex: resolveFaceTexIndex(f.texture, texByKey, totalTextures),
+        };
         count++;
       }
     }
     return count > 0 ? out : null;
+  }
+
+  function formatEmberFaceUvsComment(faceUvs) {
+    const keyMap = [
+      ['north', 'n'],
+      ['south', 's'],
+      ['east', 'e'],
+      ['west', 'w'],
+      ['up', 'u'],
+      ['down', 'd'],
+    ];
+    const entries = [];
+    for (const [dir, shortKey] of keyMap) {
+      if (faceUvs[dir]) entries.push({ shortKey, face: faceUvs[dir] });
+    }
+    if (!entries.length) return '';
+    const firstTex = entries[0].face.textureIndex || 0;
+    const allSame = entries.every((e) => (e.face.textureIndex || 0) === firstTex);
+    const parts = [];
+    if (allSame && firstTex > 0) parts.push(`t=${firstTex}`);
+    for (const { shortKey, face } of entries) {
+      let tok = `${shortKey}=${face.uv[0]}:${face.uv[1]}:${face.uv[2]}:${face.uv[3]}`;
+      if (face.rotation) tok += `^${face.rotation}`;
+      if (!allSame && face.textureIndex > 0) tok += `@${face.textureIndex}`;
+      parts.push(tok);
+    }
+    return parts.length > 0 ? `/*@ember_fuv ${parts.join(' ')}*/` : '';
+  }
+
+  function extractProjectAnimations() {
+    if (typeof Animation === 'undefined' || !Array.isArray(Animation.all) || Animation.all.length === 0) {
+      return [];
+    }
+    const out = [];
+    for (const anim of Animation.all) {
+      if (!anim || !anim.animators) continue;
+      const bones = [];
+      let maxT = 0;
+      for (const animator of Object.values(anim.animators)) {
+        if (!animator || (animator.type && animator.type !== 'bone')) continue;
+        const kfs = Array.isArray(animator.keyframes) ? animator.keyframes : [];
+        if (!kfs.length) continue;
+        const boneName = String(animator.name || (animator.group && animator.group.name) || '').trim();
+        if (!boneName) continue;
+        const rotation = [], position = [], scale = [];
+        for (const kf of kfs) {
+          const ch = String(kf.channel || '').toLowerCase();
+          const dp = Array.isArray(kf.data_points) && kf.data_points[0] ? kf.data_points[0] : null;
+          if (!dp) continue;
+          const time = Math.max(0, Number(kf.time) || 0);
+          if (time > maxT) maxT = time;
+          const defVal = ch === 'scale' ? 1 : 0;
+          const val = [
+            Number.isFinite(Number(dp.x)) ? Number(dp.x) : defVal,
+            Number.isFinite(Number(dp.y)) ? Number(dp.y) : defVal,
+            Number.isFinite(Number(dp.z)) ? Number(dp.z) : defVal,
+          ];
+          const rawInterp = String(kf.interpolation || 'linear').toLowerCase();
+          const interpolation =
+            rawInterp === 'catmullrom' || rawInterp === 'smooth'
+              ? 'catmullrom'
+              : rawInterp === 'bezier'
+                ? 'bezier'
+                : rawInterp === 'step'
+                  ? 'step'
+                  : 'linear';
+          const entry = { time, value: val, interpolation };
+          if (ch === 'rotation') rotation.push(entry);
+          else if (ch === 'position') position.push(entry);
+          else if (ch === 'scale') scale.push(entry);
+        }
+        rotation.sort((a, b) => a.time - b.time);
+        position.sort((a, b) => a.time - b.time);
+        scale.sort((a, b) => a.time - b.time);
+        if (rotation.length || position.length || scale.length) {
+          bones.push({
+            boneName,
+            ...(rotation.length ? { rotation } : {}),
+            ...(position.length ? { position } : {}),
+            ...(scale.length ? { scale } : {}),
+          });
+        }
+      }
+      if (!bones.length) continue;
+      const declaredLen = Number(anim.length) || 0;
+      const loopRaw = String(anim.loop || 'loop').toLowerCase();
+      out.push({
+        name: String(anim.name || `Animation ${out.length + 1}`).trim(),
+        length: Math.max(0.05, declaredLen > 0 ? declaredLen : maxT || 1),
+        loop: loopRaw === 'once' ? 'once' : loopRaw === 'hold' ? 'hold' : 'loop',
+        bones,
+      });
+    }
+    return out;
   }
 
   /**
@@ -280,23 +410,16 @@
       warnings.push(
         'No texture found in project. Model will import with a warning and render untextured until a PNG is added.'
       );
-    } else if (textures.length > 1) {
-      warnings.push(
-        `Project has ${textures.length} textures. Ember Client renders 1 primary UV texture per cosmetic — "${textures[0].name}" will be exported.`
-      );
     }
 
     if (formatMeta.id.includes('bedrock')) {
       warnings.push(
-        `Project format is "${formatMeta.label}". Ember Client converts geometry to Java EntityModel (.java) — Bedrock-only animations will not be imported.`
+        `Project format is "${formatMeta.label}". Ember Client converts geometry to Java EntityModel (.java) for Java Edition rendering.`
       );
     }
 
-    if (typeof Animation !== 'undefined' && Array.isArray(Animation.all) && Animation.all.length > 0) {
-      warnings.push(
-        `Project contains ${Animation.all.length} keyframe animation(s). Ember Client currently attaches models to player limbs (with walking swing) and does not play custom Blockbench keyframe animations.`
-      );
-    }
+    const animCount =
+      typeof Animation !== 'undefined' && Array.isArray(Animation.all) ? Animation.all.length : 0;
 
     return {
       valid: errors.length === 0,
@@ -305,6 +428,8 @@
       cubeCount: totalElements,
       meshCount: meshes.length,
       boneCount: Math.max(1, groups.length),
+      textureCount: textures.length,
+      animationCount: animCount,
       texW,
       texH,
       formatId: formatMeta.id,
@@ -322,6 +447,7 @@
     const usedVars = new Set(['modelData', 'modelPartData', 'root']);
     const shiftX = formatMeta && formatMeta.id === 'java_block' ? -8 : 0;
     const shiftZ = formatMeta && formatMeta.id === 'java_block' ? -8 : 0;
+    const { textures: allTexList, byKey: texByKey } = buildTextureIndexLookup();
 
     function uniqueVar(raw, fallback) {
       let base = sanitizeJavaIdentifier(raw, fallback);
@@ -362,14 +488,23 @@
         const oz = from[2] - parentOrigin[2];
 
         const useBoxUv = typeof cube.box_uv === 'boolean' ? cube.box_uv : Project.box_uv !== false;
-        const faceUvs = !useBoxUv ? extractCubeFaceUvs(cube) : null;
+        const extractedFaceUvs = extractCubeFaceUvs(cube, texByKey, allTexList.length);
+        const hasMultiTex =
+          extractedFaceUvs && Object.values(extractedFaceUvs).some((f) => (f.textureIndex || 0) > 0);
+        const faceUvs = !useBoxUv || hasMultiTex ? extractedFaceUvs : null;
         let u = Array.isArray(cube.uv_offset) ? Number(cube.uv_offset[0]) || 0 : 0;
         let v = Array.isArray(cube.uv_offset) ? Number(cube.uv_offset[1]) || 0 : 0;
-        if (!useBoxUv && faceUvs) {
-          const pref = faceUvs.north || faceUvs.south || faceUvs.east || faceUvs.west || faceUvs.up || faceUvs.down;
-          if (pref) {
-            u = Math.max(0, Math.round(Math.min(pref[0], pref[2])));
-            v = Math.max(0, Math.round(Math.min(pref[1], pref[3])));
+        if (!useBoxUv && extractedFaceUvs) {
+          const pref =
+            extractedFaceUvs.north ||
+            extractedFaceUvs.south ||
+            extractedFaceUvs.east ||
+            extractedFaceUvs.west ||
+            extractedFaceUvs.up ||
+            extractedFaceUvs.down;
+          if (pref && pref.uv) {
+            u = Math.max(0, Math.round(Math.min(pref.uv[0], pref.uv[2])));
+            v = Math.max(0, Math.round(Math.min(pref.uv[1], pref.uv[3])));
           }
         }
         const inflate = Number(cube.inflate) || 0;
@@ -378,22 +513,7 @@
         let chain = `.uv(${Math.round(u)}, ${Math.round(v)})`;
         if (mirrored) chain += '.mirrored()';
         if (faceUvs) {
-          const keyMap = [
-            ['north', 'n'],
-            ['south', 's'],
-            ['east', 'e'],
-            ['west', 'w'],
-            ['up', 'u'],
-            ['down', 'd'],
-          ];
-          const parts = [];
-          for (const [dir, shortKey] of keyMap) {
-            const rect = faceUvs[dir];
-            if (rect) parts.push(`${shortKey}=${rect[0]}:${rect[1]}:${rect[2]}:${rect[3]}`);
-          }
-          if (parts.length > 0) {
-            chain += `/*@ember_fuv ${parts.join(' ')}*/`;
-          }
+          chain += formatEmberFaceUvsComment(faceUvs);
         }
         chain += `.cuboid(${fmtFloat(ox)}, ${fmtFloat(oy)}, ${fmtFloat(oz)}, ${fmtFloat(sx)}, ${fmtFloat(sy)}, ${fmtFloat(sz)}, new Dilation(${fmtFloat(inflate)}))`;
         if (mirrored) chain += '.mirrored(false)';
@@ -586,16 +706,31 @@
     zip.file(javaFileName, javaSource);
 
     let textureFile = null;
+    const manifestTextures = [];
     if (Array.isArray(Texture.all) && Texture.all.length > 0) {
-      const primaryTex = Texture.all[0];
-      const texDataUrl =
-        typeof primaryTex.getDataURL === 'function' ? primaryTex.getDataURL() : primaryTex.source;
-      const b64 = extractBase64FromDataUrl(texDataUrl);
-      if (b64) {
-        textureFile = 'texture.png';
-        zip.file(textureFile, b64, { base64: true });
-      }
+      Texture.all.forEach((tex, idx) => {
+        if (!tex) return;
+        const texDataUrl =
+          typeof tex.getDataURL === 'function' ? tex.getDataURL() : tex.source;
+        const b64 = extractBase64FromDataUrl(texDataUrl);
+        if (!b64) return;
+        const file = idx === 0 ? 'texture.png' : `textures/texture_${idx}.png`;
+        if (idx === 0) textureFile = file;
+        zip.file(file, b64, { base64: true });
+        const rawName = String(tex.name || `texture_${idx}.png`).trim();
+        manifestTextures.push({
+          index: manifestTextures.length,
+          name: rawName.toLowerCase().endsWith('.png') ? rawName : `${rawName}.png`,
+          file,
+          width: Number(tex.width) || undefined,
+          height: Number(tex.height) || undefined,
+          uvWidth: Number(tex.uv_width || (formatMeta.perTextureUv ? tex.width : Project.texture_width) || tex.width || 64),
+          uvHeight: Number(tex.uv_height || (formatMeta.perTextureUv ? tex.height : Project.texture_height) || tex.height || 64),
+        });
+      });
     }
+
+    const animations = extractProjectAnimations();
 
     let thumbnailFile = null;
     if (options.includeThumbnail !== false) {
@@ -629,6 +764,8 @@
       sourceFormatLabel: formatMeta.label,
       modelFile: javaFileName,
       textureFile,
+      textures: manifestTextures.length > 0 ? manifestTextures : undefined,
+      animations: animations.length > 0 ? animations : undefined,
       thumbnailFile,
       bbmodelFile,
       defaultTransform: {

@@ -11,6 +11,8 @@ import type {
   CosmeticCategory,
   CosmeticEditionSupport,
   CosmeticJavaModelFile,
+  CosmeticModelAnimation,
+  CosmeticModelTexture,
   CosmeticModelTransform,
   CosmeticRigAnchor,
   ManualModelImportInput,
@@ -86,6 +88,16 @@ interface EmberPackageManifest {
   sourceFormatLabel?: string;
   modelFile?: string;
   textureFile?: string;
+  textures?: Array<{
+    index?: number;
+    name?: string;
+    file?: string;
+    width?: number;
+    height?: number;
+    uvWidth?: number;
+    uvHeight?: number;
+  }>;
+  animations?: CosmeticModelAnimation[];
   thumbnailFile?: string;
   bbmodelFile?: string;
   defaultTransform?: Partial<CosmeticModelTransform>;
@@ -434,7 +446,73 @@ export function getBbmodelSourcePath(modelId: string): string | null {
 }
 
 export function listLibraryModels(): BlockbenchModelAsset[] {
-  return loadLibraryDb().models;
+  const db = loadLibraryDb();
+  let migrated = false;
+
+  // Automatically upgrade previously imported .bbmodel assets so they pick up
+  // multi-texture maps, per-face texture indices, and Blockbench keyframe animations.
+  for (let i = 0; i < db.models.length; i++) {
+    const m = db.models[i];
+    if (
+      m.hasBbmodelSource &&
+      (m.formatKind === 'bbmodel-generic' || m.formatKind === 'bbmodel-project') &&
+      (m.textures === undefined || m.animations === undefined)
+    ) {
+      const bbPath = getBbmodelSourcePath(m.id);
+      if (bbPath && fs.existsSync(bbPath)) {
+        try {
+          const rawText = fs.readFileSync(bbPath, 'utf-8');
+          const converted = convertBbmodelToJavaModel(rawText, m.bbmodelFileName || 'model.bbmodel');
+          const parsedJava = parseJavaModelGeometry(converted.javaSource);
+          const validatedTextures: CosmeticModelTexture[] = [];
+          for (const t of converted.textures) {
+            const dec = decodeDataUrl(t.dataUrl);
+            if (!dec) continue;
+            const check = inspectImageBuffer(dec.buffer, false);
+            if (!check.valid) continue;
+            validatedTextures.push({
+              index: validatedTextures.length,
+              name: t.name,
+              dataUrl: `data:image/png;base64,${dec.buffer.toString('base64')}`,
+              width: check.width ?? t.width,
+              height: check.height ?? t.height,
+              uvWidth: t.uvWidth,
+              uvHeight: t.uvHeight,
+            });
+          }
+          const primaryTex = validatedTextures[0] ?? null;
+          db.models[i] = {
+            ...m,
+            javaModel: {
+              fileName: converted.javaFileName,
+              className: parsedJava.className,
+              textureWidth: parsedJava.textureWidth,
+              textureHeight: parsedJava.textureHeight,
+              partNames: parsedJava.bones.map((b) => b.id),
+              content: converted.javaSource,
+            },
+            textureDataUrl: primaryTex?.dataUrl ?? m.textureDataUrl,
+            textureFileName: primaryTex?.name ?? m.textureFileName,
+            textureWidth: primaryTex?.width ?? m.textureWidth,
+            textureHeight: primaryTex?.height ?? m.textureHeight,
+            textures: validatedTextures,
+            animations: converted.animations,
+            boneCount: parsedJava.bones.length,
+            cubeCount: parsedJava.totalCubes,
+            updatedAt: new Date().toISOString(),
+          };
+          migrated = true;
+        } catch {
+          // Non-fatal: keep existing stored model if re-parse fails
+        }
+      }
+    }
+  }
+
+  if (migrated) {
+    saveLibraryDb(db);
+  }
+  return db.models;
 }
 
 export function getLibraryModelById(id: string): BlockbenchModelAsset | null {
@@ -594,32 +672,94 @@ function parsePackageBufferToAsset(
     }
   }
 
-  // 4. Primary PNG texture (exclude thumbnail file)
+  // 4. Primary + additional PNG textures (exclude thumbnail file)
   const thumbNorm = rawThumbEntry
     ? sanitizeZipEntryPath(rawThumbEntry.entryName)?.toLowerCase()
     : null;
-  const rawTexEntry = pickEntry(
-    manifest?.textureFile,
-    (n) => n.endsWith('.png') && n !== thumbNorm
-  );
-  if (rawTexEntry) {
-    const buf = rawTexEntry.getData();
-    const imgCheck = inspectImageBuffer(buf, false);
-    if (imgCheck.valid) {
-      textureEntry = {
-        fileName: path.posix.basename(rawTexEntry.entryName),
-        buffer: buf,
-        width: imgCheck.width,
-        height: imgCheck.height,
-      };
-    } else {
-      extraIssues.push({
-        severity: 'error',
-        code: 'INVALID_TEXTURE_PNG',
-        message: `${path.posix.basename(rawTexEntry.entryName)}: ${imgCheck.error}`,
-      });
+  const collectedTextures: CosmeticModelTexture[] = [];
+
+  if (Array.isArray(manifest?.textures) && manifest.textures.length > 0) {
+    for (let i = 0; i < manifest.textures.length; i++) {
+      const mt = manifest.textures[i];
+      const safeFile = mt?.file ? sanitizeZipEntryPath(mt.file)?.toLowerCase() : null;
+      const entry = safeFile ? entriesByNormPath.get(safeFile) : undefined;
+      if (!entry) continue;
+      const buf = entry.getData();
+      const imgCheck = inspectImageBuffer(buf, false);
+      if (imgCheck.valid) {
+        const texObj: CosmeticModelTexture = {
+          index: collectedTextures.length,
+          name: mt.name || path.posix.basename(entry.entryName),
+          dataUrl: `data:image/png;base64,${buf.toString('base64')}`,
+          width: imgCheck.width ?? mt.width,
+          height: imgCheck.height ?? mt.height,
+          uvWidth: mt.uvWidth,
+          uvHeight: mt.uvHeight,
+        };
+        collectedTextures.push(texObj);
+        if (!textureEntry) {
+          textureEntry = {
+            fileName: texObj.name,
+            buffer: buf,
+            width: imgCheck.width,
+            height: imgCheck.height,
+          };
+        }
+      }
     }
   }
+
+  if (!textureEntry) {
+    const rawTexEntry = pickEntry(
+      manifest?.textureFile,
+      (n) => n.endsWith('.png') && n !== thumbNorm
+    );
+    if (rawTexEntry) {
+      const buf = rawTexEntry.getData();
+      const imgCheck = inspectImageBuffer(buf, false);
+      if (imgCheck.valid) {
+        textureEntry = {
+          fileName: path.posix.basename(rawTexEntry.entryName),
+          buffer: buf,
+          width: imgCheck.width,
+          height: imgCheck.height,
+        };
+        collectedTextures.push({
+          index: 0,
+          name: textureEntry.fileName,
+          dataUrl: `data:image/png;base64,${buf.toString('base64')}`,
+          width: imgCheck.width,
+          height: imgCheck.height,
+        });
+      } else {
+        extraIssues.push({
+          severity: 'error',
+          code: 'INVALID_TEXTURE_PNG',
+          message: `${path.posix.basename(rawTexEntry.entryName)}: ${imgCheck.error}`,
+        });
+      }
+    }
+    // Also attach any extra PNGs inside the zip archive (alphabetical) for multi-texture zips
+    const primaryNorm = rawTexEntry ? sanitizeZipEntryPath(rawTexEntry.entryName)?.toLowerCase() : null;
+    for (const [norm, entry] of entriesByNormPath.entries()) {
+      if (!norm.endsWith('.png') || norm === thumbNorm || norm === primaryNorm) continue;
+      const buf = entry.getData();
+      const imgCheck = inspectImageBuffer(buf, false);
+      if (imgCheck.valid) {
+        collectedTextures.push({
+          index: collectedTextures.length,
+          name: path.posix.basename(entry.entryName),
+          dataUrl: `data:image/png;base64,${buf.toString('base64')}`,
+          width: imgCheck.width,
+          height: imgCheck.height,
+        });
+      }
+    }
+  }
+
+  let collectedAnimations: CosmeticModelAnimation[] = Array.isArray(manifest?.animations)
+    ? manifest.animations
+    : [];
 
   // 5. Optional editable .bbmodel source (also auto-converted if no .java is present in the zip!)
   const rawBbmodelEntry = pickEntry(manifest?.bbmodelFile, (n) => n.endsWith('.bbmodel'));
@@ -667,13 +807,27 @@ function parsePackageBufferToAsset(
         fileName: converted.javaFileName,
         content: converted.javaSource,
       };
-      if (!textureEntry && converted.textureDataUrl) {
-        const decoded = decodeDataUrl(converted.textureDataUrl);
-        if (decoded) {
+      if (collectedAnimations.length === 0 && converted.animations.length > 0) {
+        collectedAnimations = converted.animations;
+      }
+      if (collectedTextures.length === 0 && converted.textures.length > 0) {
+        for (const t of converted.textures) {
+          const decoded = decodeDataUrl(t.dataUrl);
+          if (!decoded) continue;
           const imgCheck = inspectImageBuffer(decoded.buffer, false);
-          if (imgCheck.valid) {
+          if (!imgCheck.valid) continue;
+          collectedTextures.push({
+            index: collectedTextures.length,
+            name: t.name,
+            dataUrl: `data:image/png;base64,${decoded.buffer.toString('base64')}`,
+            width: imgCheck.width ?? t.width,
+            height: imgCheck.height ?? t.height,
+            uvWidth: t.uvWidth,
+            uvHeight: t.uvHeight,
+          });
+          if (!textureEntry) {
             textureEntry = {
-              fileName: converted.textureFileName || 'texture.png',
+              fileName: t.name,
               buffer: decoded.buffer,
               width: imgCheck.width,
               height: imgCheck.height,
@@ -747,6 +901,8 @@ function parsePackageBufferToAsset(
     textureFileName: textureEntry?.fileName ?? null,
     textureWidth: textureEntry?.width,
     textureHeight: textureEntry?.height,
+    textures: collectedTextures.length > 0 ? collectedTextures : [],
+    animations: collectedAnimations,
     thumbnailDataUrl: thumbnailEntry
       ? `data:${thumbnailEntry.mime};base64,${thumbnailEntry.buffer.toString('base64')}`
       : null,
@@ -913,6 +1069,8 @@ export function importManualFilesToLibrary(
   let textureWidth: number | undefined;
   let textureHeight: number | undefined;
   let textureDataUrl: string | null = null;
+  const collectedTextures: CosmeticModelTexture[] = [];
+
   if (input.textureDataUrl) {
     const decoded = decodeDataUrl(input.textureDataUrl);
     if (!decoded) {
@@ -926,6 +1084,30 @@ export function importManualFilesToLibrary(
     textureWidth = imgCheck.width;
     textureHeight = imgCheck.height;
     textureDataUrl = `data:image/png;base64,${decoded.buffer.toString('base64')}`;
+    collectedTextures.push({
+      index: 0,
+      name: input.textureFileName ? path.basename(input.textureFileName) : 'texture.png',
+      dataUrl: textureDataUrl,
+      width: imgCheck.width,
+      height: imgCheck.height,
+    });
+  }
+
+  if (Array.isArray(input.extraTextures)) {
+    for (const extra of input.extraTextures) {
+      if (!extra?.dataUrl) continue;
+      const decoded = decodeDataUrl(extra.dataUrl);
+      if (!decoded) continue;
+      const imgCheck = inspectImageBuffer(decoded.buffer, false);
+      if (!imgCheck.valid) continue;
+      collectedTextures.push({
+        index: collectedTextures.length,
+        name: path.basename(extra.name || `texture_${collectedTextures.length}.png`),
+        dataUrl: `data:image/png;base64,${decoded.buffer.toString('base64')}`,
+        width: imgCheck.width,
+        height: imgCheck.height,
+      });
+    }
   }
 
   let thumbnailDataUrl: string | null = null;
@@ -947,6 +1129,7 @@ export function importManualFilesToLibrary(
   let bbmodelFormatLabel: string | null = null;
   let bbmodelDerivedName: string | null = null;
   let bbmodelDerivedTexName: string | null = null;
+  let collectedAnimations: CosmeticModelAnimation[] = [];
 
   if (input.bbmodelContent) {
     if (Buffer.byteLength(input.bbmodelContent, 'utf-8') > MAX_BBMODEL_BYTES) {
@@ -973,6 +1156,7 @@ export function importManualFilesToLibrary(
       bbmodelFormatId = converted.sourceFormatId;
       bbmodelFormatLabel = converted.sourceFormatLabel;
       bbmodelDerivedName = converted.name;
+      collectedAnimations = converted.animations;
       for (const w of converted.warnings) {
         extraIssues.push({ severity: 'warning', code: 'BBMODEL_CONVERSION_NOTE', message: w });
       }
@@ -985,17 +1169,29 @@ export function importManualFilesToLibrary(
         partNames: parsedJava.bones.map((b) => b.id),
         content: converted.javaSource,
       };
-      // Use embedded PNG texture from .bbmodel if the user didn't supply a separate .png override
-      if (!textureBuffer && converted.textureDataUrl) {
-        const decoded = decodeDataUrl(converted.textureDataUrl);
-        if (decoded) {
+      // Extract ALL embedded PNG textures from .bbmodel if user didn't supply external PNG overrides
+      if (collectedTextures.length === 0 && converted.textures.length > 0) {
+        for (const t of converted.textures) {
+          const decoded = decodeDataUrl(t.dataUrl);
+          if (!decoded) continue;
           const imgCheck = inspectImageBuffer(decoded.buffer, false);
-          if (imgCheck.valid) {
+          if (!imgCheck.valid) continue;
+          const pngUrl = `data:image/png;base64,${decoded.buffer.toString('base64')}`;
+          collectedTextures.push({
+            index: collectedTextures.length,
+            name: t.name,
+            dataUrl: pngUrl,
+            width: imgCheck.width ?? t.width,
+            height: imgCheck.height ?? t.height,
+            uvWidth: t.uvWidth,
+            uvHeight: t.uvHeight,
+          });
+          if (!textureBuffer) {
             textureBuffer = decoded.buffer;
             textureWidth = imgCheck.width;
             textureHeight = imgCheck.height;
-            textureDataUrl = `data:image/png;base64,${decoded.buffer.toString('base64')}`;
-            bbmodelDerivedTexName = converted.textureFileName || 'texture.png';
+            textureDataUrl = pngUrl;
+            bbmodelDerivedTexName = t.name;
           }
         }
       }
@@ -1050,6 +1246,8 @@ export function importManualFilesToLibrary(
       : bbmodelDerivedTexName,
     textureWidth,
     textureHeight,
+    textures: collectedTextures,
+    animations: collectedAnimations,
     thumbnailDataUrl,
     hasBbmodelSource: isActualBbmodelFile,
     bbmodelFileName: isActualBbmodelFile ? bbmodelFileName : null,
@@ -1224,6 +1422,8 @@ export async function syncReplacedModelToLinkedItems(
         modelName: model.name,
         javaModels: model.javaModel ? [model.javaModel] : [],
         textureDataUrl: model.textureDataUrl,
+        modelTextures: model.textures,
+        modelAnimations: model.animations,
         modelTransform: model.javaModel ? model.defaultTransform : undefined,
       },
       actor
