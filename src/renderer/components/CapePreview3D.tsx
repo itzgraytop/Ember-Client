@@ -1194,6 +1194,7 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
               }
 
               const faceUv = uvs[fd.side];
+              const faceUvRot = cube.faceUvs?.[fd.side]?.rotation ?? 0;
               const texIdx = cube.faceUvs?.[fd.side]?.textureIndex ?? 0;
               const slot = texSlots[texIdx] ?? texSlots[0];
               const faceImg = slot?.img ?? fallbackImg;
@@ -1210,8 +1211,6 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
               const faceScaleX = faceImg ? faceImg.width / uvW : 1;
               const faceScaleY = faceImg ? faceImg.height / uvH : 1;
 
-              const flatBias = isFlat ? (cross > 0 ? -0.02 : 0.02) : 0;
-              const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - 0.1 + flatBias;
               const fill =
                 fd.side === 'top'
                   ? layer.color
@@ -1221,18 +1220,125 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
                       ? '#52151d'
                       : layer.color;
 
-              faces.push({
-                pts: [p0, p1, p2, p3],
-                avgDepth,
-                fill,
-                stroke: faceImg ? 'transparent' : 'rgba(0,0,0,0.3)',
-                alpha: 1,
-                modelUv: faceUv,
-                modelUvRot: cube.faceUvs?.[fd.side]?.rotation ?? 0,
-                modelImg: faceImg,
-                modelScaleX: faceScaleX,
-                modelScaleY: faceScaleY,
-              });
+              const c0 = worldVerts[i0];
+              const c1 = worldVerts[i1];
+              const c2 = worldVerts[i2];
+              const c3 = worldVerts[i3];
+              const lenU = Math.hypot(c1.x - c0.x, c1.y - c0.y, c1.z - c0.z);
+              const lenV = Math.hypot(c3.x - c0.x, c3.y - c0.y, c3.z - c0.z);
+
+              // Subdivide large quads in 3D before projecting so 2D affine texture mapping
+              // stays perspective-accurate (no drifting off adjacent bones/holders) and depth-sorts cleanly
+              const segU = lenU > 12 ? Math.min(4, Math.ceil(lenU / 10)) : 1;
+              const segV = lenV > 12 ? Math.min(8, Math.ceil(lenV / 10)) : 1;
+
+              if (segU === 1 && segV === 1) {
+                const flatBias = isFlat ? (cross > 0 ? -0.02 : 0.02) : 0;
+                const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - 0.1 + flatBias;
+                faces.push({
+                  pts: [p0, p1, p2, p3],
+                  avgDepth,
+                  fill,
+                  stroke: faceImg ? 'transparent' : 'rgba(0,0,0,0.3)',
+                  alpha: 1,
+                  modelUv: faceUv,
+                  modelUvRot: faceUvRot,
+                  modelImg: faceImg,
+                  modelScaleX: faceScaleX,
+                  modelScaleY: faceScaleY,
+                });
+              } else {
+                const grid: Array<Array<{ x: number; y: number; depth: number; rawZ: number }>> = [];
+                for (let iv = 0; iv <= segV; iv++) {
+                  const fv = iv / segV;
+                  const row: Array<{ x: number; y: number; depth: number; rawZ: number }> = [];
+                  for (let iu = 0; iu <= segU; iu++) {
+                    const fu = iu / segU;
+                    const w00 = (1 - fu) * (1 - fv);
+                    const w10 = fu * (1 - fv);
+                    const w11 = fu * fv;
+                    const w01 = (1 - fu) * fv;
+                    const pt3: Vec3 = {
+                      x: c0.x * w00 + c1.x * w10 + c2.x * w11 + c3.x * w01,
+                      y: c0.y * w00 + c1.y * w10 + c2.y * w11 + c3.y * w01,
+                      z: c0.z * w00 + c1.z * w10 + c2.z * w11 + c3.z * w01,
+                    };
+                    const pr = project(pt3, w, h, zoomDist);
+                    row.push({ ...pr, rawZ: pt3.z + zoomDist });
+                  }
+                  grid.push(row);
+                }
+
+                const rotSteps = (((Math.round(faceUvRot / 90) % 4) + 4) % 4);
+                const mapSubUv = (u0: number, v0: number, u1: number, v1: number): UvRect | undefined => {
+                  if (!faceUv) return undefined;
+                  if (rotSteps === 0) {
+                    return {
+                      x: faceUv.x + u0 * faceUv.w,
+                      y: faceUv.y + v0 * faceUv.h,
+                      w: (u1 - u0) * faceUv.w,
+                      h: (v1 - v0) * faceUv.h,
+                    };
+                  }
+                  if (rotSteps === 2) {
+                    return {
+                      x: faceUv.x + (1 - u0) * faceUv.w,
+                      y: faceUv.y + (1 - v0) * faceUv.h,
+                      w: -(u1 - u0) * faceUv.w,
+                      h: -(v1 - v0) * faceUv.h,
+                    };
+                  }
+                  if (rotSteps === 1) {
+                    return {
+                      x: faceUv.x + (1 - v1) * faceUv.w,
+                      y: faceUv.y + u0 * faceUv.h,
+                      w: (v1 - v0) * faceUv.w,
+                      h: (u1 - u0) * faceUv.h,
+                    };
+                  }
+                  return {
+                    x: faceUv.x + v0 * faceUv.w,
+                    y: faceUv.y + (1 - u1) * faceUv.h,
+                    w: (v1 - v0) * faceUv.w,
+                    h: (u1 - u0) * faceUv.h,
+                  };
+                };
+
+                for (let iv = 0; iv < segV; iv++) {
+                  const fv0 = iv / segV;
+                  const fv1 = (iv + 1) / segV;
+                  for (let iu = 0; iu < segU; iu++) {
+                    const fu0 = iu / segU;
+                    const fu1 = (iu + 1) / segU;
+                    const sp0 = grid[iv][iu];
+                    const sp1 = grid[iv][iu + 1];
+                    const sp2 = grid[iv + 1][iu + 1];
+                    const sp3 = grid[iv + 1][iu];
+                    if (sp0.rawZ < 6 || sp1.rawZ < 6 || sp2.rawZ < 6 || sp3.rawZ < 6) continue;
+
+                    const subCross =
+                      (sp1.x - sp0.x) * (sp2.y - sp0.y) - (sp1.y - sp0.y) * (sp2.x - sp0.x);
+                    if (isFlat ? Math.abs(subCross) < 1e-4 : subCross <= 0) continue;
+
+                    const flatBias = isFlat ? (subCross > 0 ? -0.02 : 0.02) : 0;
+                    const avgDepth =
+                      (sp0.depth + sp1.depth + sp2.depth + sp3.depth) / 4 - 0.1 + flatBias;
+
+                    faces.push({
+                      pts: [sp0, sp1, sp2, sp3],
+                      avgDepth,
+                      fill,
+                      stroke: faceImg ? 'transparent' : 'rgba(0,0,0,0.3)',
+                      alpha: 1,
+                      modelUv: mapSubUv(fu0, fv0, fu1, fv1),
+                      modelUvRot: rotSteps === 1 || rotSteps === 3 ? faceUvRot : 0,
+                      modelImg: faceImg,
+                      modelScaleX: faceScaleX,
+                      modelScaleY: faceScaleY,
+                    });
+                  }
+                }
+              }
             }
           }
         }
