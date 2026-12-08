@@ -833,12 +833,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <div className="ec-setting-card">
                 <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
                   Ember Client automatically chooses or installs the required Eclipse Temurin JRE
-                  per Minecraft version (Java 21 for 1.20.5+, Java 17 for 1.18–1.20.4, Java 8 for
-                  legacy versions).
+                  per Minecraft version (Java 25 for 26.x+, Java 21 for 1.20.5–1.21.x, Java 17 for
+                  1.18–1.20.4, Java 8 for legacy versions).
                 </div>
 
                 <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-                  {[21, 17, 8].map((major) => (
+                  {[25, 21, 17, 8].map((major) => (
                     <button
                       key={major}
                       type="button"

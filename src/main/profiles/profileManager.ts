@@ -14,6 +14,7 @@ import type {
 import { createDefaultEmberClientConfig } from '../../shared/defaults';
 import { appendLauncherLog, getAppPaths, readJsonFile, writeJsonAtomic } from '../storage';
 import { inferRequiredJavaMajor } from '../java/javaManager';
+import { ensureEmberModForProfile, getProfileEmberModStatus } from '../mod/emberModManager';
 
 export interface CreateProfileInput {
   name: string;
@@ -252,6 +253,16 @@ export function createProfile(input: CreateProfileInput): Profile {
   profiles.push(profile);
   saveProfiles(profiles);
   appendLauncherLog(`Created profile "${profile.name}" (${profile.minecraftVersion} / ${profile.loader})`);
+
+  // Proactively prepare Ember Client mod files in the background for supported profiles
+  if (profile.emberModEnabled && getProfileEmberModStatus(profile).compatible) {
+    void ensureEmberModForProfile(profile).catch((err) => {
+      appendLauncherLog(
+        `Background Ember mod pre-install deferred for "${profile.name}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    });
+  }
+
   return profile;
 }
 

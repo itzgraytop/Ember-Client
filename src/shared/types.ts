@@ -858,3 +858,60 @@ export interface SocialLiveEvent {
   username?: string;
   expiresAt?: number;
 }
+
+export interface EmberModDependencyEntry {
+  modId: string;
+  displayName: string;
+  version: string;
+  fileName: string;
+  downloadUrl: string;
+  sha256: string;
+  existingFilePrefix?: string;
+}
+
+export interface EmberModManifestEntry {
+  minecraftVersion: string;
+  loader: LoaderType;
+  minLoaderVersion: string;
+  requiredJavaMajor: number;
+  modId: string;
+  modVersion: string;
+  fileName: string;
+  packagedRelativePath: string;
+  downloadUrl: string;
+  sha256: string;
+  dependencies: EmberModDependencyEntry[];
+}
+
+export type EmberModProfileState =
+  | 'ready'
+  | 'needs-install'
+  | 'outdated'
+  | 'corrupted'
+  | 'unsupported'
+  | 'disabled';
+
+export interface EmberModProfileStatus {
+  profileId: string;
+  state: EmberModProfileState;
+  compatible: boolean;
+  emberModEnabled: boolean;
+  message: string;
+  matchedEntry: EmberModManifestEntry | null;
+  installedModFile: string | null;
+  managedFiles: string[];
+  supportedTargets: Array<{
+    minecraftVersion: string;
+    loader: LoaderType;
+    minLoaderVersion: string;
+    modVersion: string;
+    requiredJavaMajor: number;
+  }>;
+}
+
+export interface EmberModInstallResult {
+  installed: boolean;
+  skipped: boolean;
+  updatedFiles: string[];
+  status: EmberModProfileStatus;
+}

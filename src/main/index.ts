@@ -127,6 +127,11 @@ import {
   stopOrCancelLaunch,
 } from './launch/gameLauncher';
 import {
+  ensureEmberModForProfile,
+  getProfileEmberModStatus,
+  getSupportedEmberModMatrix,
+} from './mod/emberModManager';
+import {
   backupBedrockWorld,
   createBedrockProfile,
   deleteBedrockProfile,
@@ -525,11 +530,27 @@ function registerIpcHandlers(): void {
     return `data:image/${mime};base64,${b64}`;
   });
 
-  // ---------- Per-Profile Ember Client In-Game Config ----------
+  // ---------- Per-Profile Ember Client In-Game Config & Managed Mod ----------
   ipcMain.handle('emberConfig:get', (_e, profileId: string) => getProfileEmberConfig(profileId));
   ipcMain.handle('emberConfig:save', (_e, profileId: string, config: EmberClientConfig) =>
     saveProfileEmberConfig(profileId, config)
   );
+  ipcMain.handle('emberMod:matrix', () => getSupportedEmberModMatrix());
+  ipcMain.handle('emberMod:status', (_e, profileId: string) => {
+    const profile = getProfileById(profileId);
+    if (!profile) throw new Error('Profile not found.');
+    return getProfileEmberModStatus(profile);
+  });
+  ipcMain.handle('emberMod:ensure', async (_e, profileId: string) => {
+    const profile = getProfileById(profileId);
+    if (!profile) throw new Error('Profile not found.');
+    return ensureEmberModForProfile(profile);
+  });
+  ipcMain.handle('emberMod:repair', async (_e, profileId: string) => {
+    const profile = getProfileById(profileId);
+    if (!profile) throw new Error('Profile not found.');
+    return ensureEmberModForProfile(profile, { forceRepair: true });
+  });
 
   // ---------- Mods & Modpacks Catalog ----------
   ipcMain.handle('catalog:providerStatuses', () => getAllProviderStatuses());

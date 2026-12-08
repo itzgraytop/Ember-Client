@@ -34,6 +34,7 @@ import {
 import { downloadFileVerified, runDownloadQueue, type DownloadJob } from './downloader';
 import { analyzeGameCrash } from './crashAnalyzer';
 import { exportCapeMirrorForGame } from '../capes/capeService';
+import { ensureEmberModForProfile } from '../mod/emberModManager';
 
 interface ActiveLaunch {
   profileId: string;
@@ -195,27 +196,7 @@ function substituteVars(str: string, vars: Record<string, string>): string {
   return str.replace(/\$\{([^}]+)\}/g, (_, key: string) => vars[key] ?? `\${${key}}`);
 }
 
-function syncBundledEmberModIfAvailable(profile: Profile, onLog: (line: string) => void): void {
-  if (!profile.emberModEnabled || profile.loader !== 'fabric') return;
-
-  // Look for built Ember Client Fabric mod JAR in workspace/resources
-  const candidateJars = [
-    path.resolve(process.cwd(), 'ember-mod', 'build', 'libs', 'ember-client-mod-0.1.0.jar'),
-    path.resolve(process.resourcesPath ?? '', 'ember-mod', 'ember-client-mod-0.1.0.jar'),
-  ];
-
-  const existingJar = candidateJars.find((p) => fs.existsSync(p));
-  const destJar = path.join(profile.gameDirectory, 'mods', 'ember-client-mod-0.1.0.jar');
-  if (existingJar) {
-    fs.mkdirSync(path.dirname(destJar), { recursive: true });
-    fs.copyFileSync(existingJar, destJar);
-    onLog('Synced Ember Client in-game Fabric module into profile mods folder.');
-  } else {
-    onLog(
-      'Note: Ember Client in-game Fabric mod JAR is not compiled yet (run Gradle build in ember-mod/ to bundle in-game HUD/menu/cape rendering). Launching profile normally.'
-    );
-  }
-}
+// Legacy helper removed in favor of manifest-driven SHA-256 verified emberModManager.ts
 
 export interface LaunchCallbacks {
   onProgress: (event: LaunchProgressEvent) => void;
@@ -269,7 +250,18 @@ export async function launchProfile(
 
   try {
     ensureProfileDirectories(profile.gameDirectory);
-    emitProgress('auth', 'Verifying Microsoft account and Minecraft: Java Edition ownership...', 5);
+
+    // 0. Ensure Ember Client mod & dependencies are verified before launching (never launch silently if required mod is missing or incompatible)
+    if (profile.emberModEnabled) {
+      emitProgress('metadata', 'Preparing Ember Client...', 3);
+      await ensureEmberModForProfile(profile, {
+        onStatus: (msg) => emitProgress('metadata', msg, 4),
+        onLog: (msg) => emitLog('launcher', msg),
+        signal: controller.signal,
+      });
+    }
+
+    emitProgress('auth', 'Verifying Microsoft account and Minecraft: Java Edition ownership...', 6);
 
     const { account, mcAccessToken } = await getValidLaunchCredentials();
     emitLog('launcher', `Authenticated as ${account.username} (${account.uuid})`);
@@ -446,18 +438,42 @@ export async function launchProfile(
       }
     }
 
-    // 6. Sync shared settings, cape mirror (remote or local), and Ember Client mod if compiled
+    // 6. Sync shared settings and cape mirror (remote or local)
     syncSharedSettingsBeforeLaunch(profile);
     await exportCapeMirrorForGame(profile.gameDirectory);
-    syncBundledEmberModIfAvailable(profile, (msg) => emitLog('launcher', msg));
+
+    // Request a short-lived signed player-session token from the Ember backend (never includes Microsoft passwords/tokens)
+    const effectiveBackend = getEffectiveBackendUrl();
+    let sessionToken = '';
+    let sessionExpiresAt = '';
+    if (effectiveBackend) {
+      try {
+        const res = await fetch(`${effectiveBackend}/api/v1/auth/session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ uuid: account.id, username: account.username }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { token?: string; expiresAt?: string };
+          if (typeof data.token === 'string') sessionToken = data.token;
+          if (typeof data.expiresAt === 'string') sessionExpiresAt = data.expiresAt;
+          emitLog('launcher', 'Issued signed Ember player session token for in-game cosmetics sync.');
+        }
+      } catch {
+        emitLog('launcher', 'Ember cosmetics backend unreachable for session token; continuing in offline-safe mode.');
+      }
+    }
 
     // Write launch metadata for the in-game mod
     writeJsonAtomic(path.join(profile.gameDirectory, 'config', 'ember-session.json'), {
       profileId: profile.id,
       profileName: profile.name,
-      capeBackendUrl: getEffectiveBackendUrl(),
+      capeBackendUrl: effectiveBackend,
       playerUuid: account.id,
       playerName: account.username,
+      sessionToken,
+      sessionExpiresAt,
     });
 
     // 7. Assemble JVM & Game arguments

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "emberclient",
+  "version": "${version}",
+  "name": "Ember Client",
+  "description": "Original client-side HUD, configurable in-game menu, and multiplayer Ember Cosmetics for Minecraft 26.3 (Fabric).",
+  "authors": [
+    "Ember Client"
+  ],
+  "license": "MIT",
+  "icon": "assets/emberclient/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.emberclient.mod.EmberClientMod"
+    ]
+  },
+  "mixins": [
+    "emberclient.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

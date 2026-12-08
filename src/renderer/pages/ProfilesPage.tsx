@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Archive,
   ArrowDown,
   ArrowUp,
@@ -18,8 +19,9 @@ import {
   Star,
   Trash2,
   Upload,
+  Wrench,
 } from 'lucide-react';
-import type { Profile, ProfileFolder } from '../../shared/types';
+import type { EmberModProfileStatus, Profile, ProfileFolder } from '../../shared/types';
 import { ProfileEditorModal } from '../components/ProfileEditorModal';
 import { InGameConfigPanel } from './InGameConfigPanel';
 
@@ -67,6 +69,8 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
   const [detailTab, setDetailTab] = useState<'content' | 'ingame'>('content');
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [emberModStatus, setEmberModStatus] = useState<EmberModProfileStatus | null>(null);
+  const [repairingEmberMod, setRepairingEmberMod] = useState(false);
 
   const visibleProfiles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -94,6 +98,43 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
 
   const inspectedProfile =
     profiles.find((p) => p.id === selectedProfileId) ?? visibleProfiles[0] ?? null;
+
+  useEffect(() => {
+    let active = true;
+    if (!inspectedProfile) {
+      setEmberModStatus(null);
+      return;
+    }
+    window.ember.emberMod
+      .getStatus(inspectedProfile.id)
+      .then((st) => {
+        if (active) setEmberModStatus(st);
+      })
+      .catch(() => {
+        if (active) setEmberModStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [inspectedProfile?.id, inspectedProfile?.minecraftVersion, inspectedProfile?.loader, inspectedProfile?.emberModEnabled, inspectedProfile?.installedContent.length]);
+
+  const handleRepairEmberFiles = async (profileId: string) => {
+    setRepairingEmberMod(true);
+    try {
+      const res = await window.ember.emberMod.repair(profileId);
+      setEmberModStatus(res.status);
+      await onRefreshProfiles();
+      onNotify(
+        res.updatedFiles.length > 0
+          ? `Repaired Ember Client files (${res.updatedFiles.join(', ')}).`
+          : 'Ember Client managed files verified — already up to date.'
+      );
+    } catch (err) {
+      onNotify(`Repair failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setRepairingEmberMod(false);
+    }
+  };
 
   const pinnedCount = useMemo(() => profiles.filter((p) => p.favorite).length, [profiles]);
 
@@ -659,8 +700,48 @@ export const ProfilesPage: React.FC<ProfilesPageProps> = ({
               >
                 <FolderOpen size={13} aria-hidden="true" /> Open Folder
               </button>
+              {emberModStatus?.compatible && inspectedProfile.emberModEnabled && (
+                <button
+                  type="button"
+                  className="ec-btn ec-btn-sm"
+                  disabled={repairingEmberMod}
+                  onClick={() => void handleRepairEmberFiles(inspectedProfile.id)}
+                  title="Re-verify SHA-256 and reinstall Ember-managed mod files for this profile"
+                >
+                  <Wrench size={13} aria-hidden="true" />
+                  {repairingEmberMod ? 'Preparing Ember Client...' : 'Repair Ember Files'}
+                </button>
+              )}
             </div>
           </div>
+
+          {emberModStatus && emberModStatus.state !== 'disabled' && (
+            <div
+              className={`banner ${
+                emberModStatus.state === 'ready'
+                  ? 'banner-success'
+                  : emberModStatus.state === 'corrupted'
+                    ? 'banner-danger'
+                    : 'banner-warning'
+              }`}
+            >
+              <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+              <div className="row-between" style={{ flex: 1, flexWrap: 'wrap', gap: 8 }}>
+                <span>{emberModStatus.message}</span>
+                {emberModStatus.compatible && emberModStatus.state !== 'ready' && (
+                  <button
+                    type="button"
+                    className="ec-btn ec-btn-sm ec-btn-primary"
+                    disabled={repairingEmberMod}
+                    onClick={() => void handleRepairEmberFiles(inspectedProfile.id)}
+                  >
+                    <Wrench size={12} aria-hidden="true" />
+                    {repairingEmberMod ? 'Preparing...' : 'Install / Repair Now'}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {detailTab === 'content' ? (
             <div className="stack" style={{ gap: 10 }}>

@@ -173,6 +173,11 @@ export async function resolveJavaForRequirement(
 }
 
 export function inferRequiredJavaMajor(mcVersion: string): number {
+  const yearMatch = mcVersion.match(/^(\d{2,})\.(\d+)/);
+  if (yearMatch) {
+    const yearMajor = parseInt(yearMatch[1], 10);
+    if (yearMajor >= 26) return 25;
+  }
   const match = mcVersion.match(/^1\.(\d+)(?:\.(\d+))?/);
   if (!match) return 21; // Modern snapshots default to Java 21
   const minor = parseInt(match[1], 10);
@@ -192,14 +197,16 @@ export async function installManagedJavaRuntime(
   onProgress?: (message: string, percent: number) => void,
   signal?: AbortSignal
 ): Promise<JavaRuntimeInfo> {
-  const supportedMajors = [8, 17, 21];
+  const supportedMajors = [8, 17, 21, 25];
   const targetMajor = supportedMajors.includes(majorVersion)
     ? majorVersion
-    : majorVersion >= 21
-      ? 21
-      : majorVersion >= 16
-        ? 17
-        : 8;
+    : majorVersion >= 25
+      ? 25
+      : majorVersion >= 21
+        ? 21
+        : majorVersion >= 16
+          ? 17
+          : 8;
 
   const platformMap: Partial<Record<NodeJS.Platform, string>> = {
     win32: 'windows',

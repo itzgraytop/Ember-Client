@@ -12,7 +12,13 @@ const DB_FILE = path.join(DATA_DIR, 'capes-db.json');
 const STORE_DB_FILE = path.join(DATA_DIR, 'store-db.json');
 const SOCIAL_DB_FILE = path.join(DATA_DIR, 'social-db.json');
 const META_FILE = path.join(DATA_DIR, 'sync-meta.json');
+const SESSION_SECRET_FILE = path.join(DATA_DIR, '.player-session-secret');
 const ADMIN_TOKEN = (process.env.EMBER_CAPE_ADMIN_TOKEN || '').trim();
+const REQUIRE_PLAYER_SESSION_TOKEN = (process.env.EMBER_REQUIRE_SESSION_TOKEN ?? '0') === '1';
+const PLAYER_SESSION_TTL_MS = Math.max(
+  60_000,
+  Number(process.env.EMBER_PLAYER_SESSION_TTL_MS || 24 * 60 * 60 * 1000)
+);
 
 const ENABLE_STORE = (process.env.ENABLE_STORE ?? '1') !== '0';
 const ENABLE_CAPES = (process.env.ENABLE_CAPES ?? '1') !== '0';
@@ -36,6 +42,181 @@ const ALLOWED_DIMS = [
 ];
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+
+// ---------- Signed Player Session Tokens (HMAC-SHA256) ----------
+function loadOrCreatePlayerSessionSecret() {
+  const fromEnv = (process.env.EMBER_PLAYER_SESSION_SECRET || '').trim();
+  if (fromEnv.length >= 16) return fromEnv;
+  if (fs.existsSync(SESSION_SECRET_FILE)) {
+    const existing = fs.readFileSync(SESSION_SECRET_FILE, 'utf-8').trim();
+    if (existing.length >= 32) return existing;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, { encoding: 'utf-8', mode: 0o600 });
+  } catch {
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, 'utf-8');
+  }
+  return generated;
+}
+
+const PLAYER_SESSION_SECRET = loadOrCreatePlayerSessionSecret();
+
+function signPlayerSessionToken(uuid, username) {
+  const now = Date.now();
+  const exp = now + PLAYER_SESSION_TTL_MS;
+  const payload = {
+    v: 1,
+    uuid: normalizeUuid(uuid),
+    username: String(username || '').slice(0, 32),
+    iat: now,
+    exp,
+    jti: crypto.randomBytes(10).toString('hex'),
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', PLAYER_SESSION_SECRET)
+    .update(`ember.v1.${payloadB64}`)
+    .digest('base64url');
+  return {
+    token: `ember.v1.${payloadB64}.${sig}`,
+    expiresAt: new Date(exp).toISOString(),
+    payload,
+  };
+}
+
+function parseAndVerifyPlayerSessionToken(token) {
+  if (!token || typeof token !== 'string') return { ok: false, reason: 'Missing session token.' };
+  const parts = token.trim().split('.');
+  if (parts.length !== 4 || parts[0] !== 'ember' || parts[1] !== 'v1') {
+    return { ok: false, reason: 'Malformed player session token.' };
+  }
+  const payloadB64 = parts[2];
+  const sigB64 = parts[3];
+  const expectedSig = crypto
+    .createHmac('sha256', PLAYER_SESSION_SECRET)
+    .update(`ember.v1.${payloadB64}`)
+    .digest('base64url');
+  const a = Buffer.from(sigB64, 'utf-8');
+  const b = Buffer.from(expectedSig, 'utf-8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { ok: false, reason: 'Invalid player session token signature.' };
+  }
+  try {
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf-8'));
+    if (!payload || typeof payload.uuid !== 'string' || typeof payload.exp !== 'number') {
+      return { ok: false, reason: 'Invalid session token payload.' };
+    }
+    if (payload.exp <= Date.now()) {
+      return { ok: false, reason: 'Player session token has expired. Relaunch or refresh session.' };
+    }
+    return { ok: true, payload };
+  } catch {
+    return { ok: false, reason: 'Corrupted session token payload.' };
+  }
+}
+
+function verifyPlayerSessionAuth(req, expectedUuid, res) {
+  const auth = String(req.headers['authorization'] || '').trim();
+  const cleanExpected = normalizeUuid(expectedUuid);
+  if (!auth) {
+    if (REQUIRE_PLAYER_SESSION_TOKEN) {
+      sendJson(res, 401, { error: 'Signed player session token required.' });
+      return false;
+    }
+    return true;
+  }
+  if (!auth.toLowerCase().startsWith('bearer ')) {
+    sendJson(res, 401, { error: 'Invalid Authorization header format.' });
+    return false;
+  }
+  const token = auth.slice(7).trim();
+  // Allow owner admin token to pass through if configured
+  if (ADMIN_TOKEN && token === ADMIN_TOKEN) {
+    return true;
+  }
+  const verified = parseAndVerifyPlayerSessionToken(token);
+  if (!verified.ok) {
+    sendJson(res, 401, { error: verified.reason });
+    return false;
+  }
+  if (cleanExpected && verified.payload.uuid !== cleanExpected) {
+    sendJson(res, 403, { error: 'Player session token does not match requested player UUID.' });
+    return false;
+  }
+  return true;
+}
+
+function decodePngDataUrl(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const idx = dataUrl.indexOf(',');
+  if (idx < 0) return null;
+  const header = dataUrl.slice(0, idx).toLowerCase();
+  if (!header.includes('image/png') || !header.includes('base64')) return null;
+  try {
+    const buf = Buffer.from(dataUrl.slice(idx + 1).trim(), 'base64');
+    if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIG)) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function buildPlayerMultiplayerCosmeticsPayload(storeDb, capeDb, rawUuid, revision) {
+  const clean = normalizeUuid(rawUuid);
+  const inv = storeDb.inventories.find((i) => normalizeUuid(i.uuid) === clean) || null;
+  const optedIn = inv ? Boolean(inv.optedIn) : true;
+  const equippedList = [];
+
+  if (inv && optedIn && inv.equipped && typeof inv.equipped === 'object') {
+    const seen = new Set();
+    for (const [slot, itemId] of Object.entries(inv.equipped)) {
+      if (!itemId || seen.has(itemId)) continue;
+      if (!Array.isArray(inv.ownedItemIds) || !inv.ownedItemIds.includes(itemId)) continue;
+      const item = storeDb.items.find((it) => it.id === itemId);
+      if (!item) continue;
+      seen.add(itemId);
+      equippedList.push({
+        id: item.id,
+        slot,
+        name: item.name,
+        category: item.category,
+        rarity: item.rarity,
+        previewColor: item.previewColor || '#dc2626',
+        hasTexture: Boolean(item.textureDataUrl),
+        textureUrl: item.textureDataUrl ? `/api/v1/cosmetics/texture/${encodeURIComponent(item.id)}` : null,
+        modelTransform: item.modelTransform || null,
+        javaModels: Array.isArray(item.javaModels)
+          ? item.javaModels.map((jm) => ({
+              fileName: jm.fileName,
+              className: jm.className || null,
+              textureWidth: jm.textureWidth || 64,
+              textureHeight: jm.textureHeight || 64,
+              content: jm.content || '',
+            }))
+          : [],
+      });
+    }
+  }
+
+  // Also report direct cape assignment URL if present and no store cape is equipped
+  let directCapeUrl = null;
+  if (optedIn && capeDb && Array.isArray(capeDb.assignments)) {
+    const assign = capeDb.assignments.find((a) => normalizeUuid(a.uuid) === clean && a.optedIn && a.capeId);
+    if (assign) {
+      directCapeUrl = `/api/v1/cape-texture/${clean}`;
+    }
+  }
+
+  return {
+    uuid: clean,
+    username: inv?.username || '',
+    optedIn,
+    revision,
+    directCapeUrl,
+    equipped: equippedList,
+  };
+}
 
 // ---------- Real-time SSE clients & typing state ----------
 const sseClients = new Set();
@@ -597,6 +778,77 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // ---------- Signed Player Session Auth & Multiplayer 3D Cosmetics Sync ----------
+    if (method === 'POST' && pathname === '/api/v1/auth/session') {
+      const body = await readJsonBody(req);
+      const cleanUuid = normalizeUuid(body.uuid);
+      if (!isValidUuid(cleanUuid)) {
+        return sendJson(res, 400, { error: 'Valid Minecraft UUID is required to issue a player session token.' });
+      }
+      const username = String(body.username || cleanUuid).trim().slice(0, 32);
+      const issued = signPlayerSessionToken(cleanUuid, username);
+      return sendJson(res, 200, {
+        token: issued.token,
+        uuid: cleanUuid,
+        username,
+        expiresAt: issued.expiresAt,
+      });
+    }
+
+    const mpPlayerMatch = pathname.match(/^\/api\/v1\/cosmetics\/player\/([0-9a-zA-Z_-]+)$/);
+    if (method === 'GET' && mpPlayerMatch) {
+      const cleanUuid = normalizeUuid(mpPlayerMatch[1]);
+      if (!isValidUuid(cleanUuid)) {
+        return sendJson(res, 400, { error: 'Invalid player UUID.' });
+      }
+      const storeDb = loadStoreDb();
+      const capeDb = loadDb();
+      const meta = loadMeta();
+      return sendJson(
+        res,
+        200,
+        buildPlayerMultiplayerCosmeticsPayload(storeDb, capeDb, cleanUuid, meta.revision)
+      );
+    }
+
+    if (method === 'GET' && pathname === '/api/v1/cosmetics/players') {
+      const rawList = String(url.searchParams.get('uuids') || '')
+        .split(',')
+        .map((s) => normalizeUuid(s))
+        .filter((u) => isValidUuid(u))
+        .slice(0, 32);
+      const storeDb = loadStoreDb();
+      const capeDb = loadDb();
+      const meta = loadMeta();
+      const players = {};
+      for (const u of rawList) {
+        players[u] = buildPlayerMultiplayerCosmeticsPayload(storeDb, capeDb, u, meta.revision);
+      }
+      return sendJson(res, 200, { revision: meta.revision, players });
+    }
+
+    const mpTexMatch = pathname.match(/^\/api\/v1\/cosmetics\/texture\/([0-9a-zA-Z_-]+)$/);
+    if (method === 'GET' && mpTexMatch) {
+      const itemId = mpTexMatch[1];
+      const storeDb = loadStoreDb();
+      const item = storeDb.items.find((i) => i.id === itemId);
+      const pngBuf = item ? decodePngDataUrl(item.textureDataUrl) : null;
+      if (!pngBuf) {
+        return sendJson(res, 404, { error: 'Cosmetic PNG texture not found.' });
+      }
+      const etag = `"${crypto.createHash('sha256').update(pngBuf).digest('hex').slice(0, 16)}"`;
+      res.writeHead(
+        200,
+        baseHeaders({
+          'Content-Type': 'image/png',
+          'Cache-Control': 'public, max-age=300',
+          ETag: etag,
+        })
+      );
+      res.end(pngBuf);
+      return;
+    }
+
     // ---------- Direct Capes API ----------
     if (pathname.startsWith('/api/v1/capes') || pathname.startsWith('/api/v1/assignments') || pathname === '/api/v1/state' || pathname.startsWith('/api/v1/cape-texture/')) {
       if (!ENABLE_CAPES) {
@@ -912,6 +1164,7 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'PUT' && pathname === '/api/v1/store/equip') {
       const body = await readJsonBody(req);
+      if (!verifyPlayerSessionAuth(req, body.uuid, res)) return;
       const db = loadStoreDb();
       const inv = getOrCreateInv(db, body.uuid, body.username);
       if (body.itemId !== null && !inv.ownedItemIds.includes(body.itemId)) {
@@ -926,6 +1179,7 @@ const server = http.createServer(async (req, res) => {
 
     if (method === 'PUT' && pathname === '/api/v1/store/opt') {
       const body = await readJsonBody(req);
+      if (!verifyPlayerSessionAuth(req, body.uuid, res)) return;
       const db = loadStoreDb();
       const inv = getOrCreateInv(db, body.uuid, body.username);
       inv.optedIn = Boolean(body.optedIn);

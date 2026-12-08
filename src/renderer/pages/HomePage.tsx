@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Boxes,
@@ -17,10 +17,12 @@ import {
   Star,
   Terminal,
   UserCircle2,
+  Wrench,
 } from 'lucide-react';
 import type {
   AppearanceSettings,
   AutoUpdateStatus,
+  EmberModProfileStatus,
   GameEdition,
   GameLogEvent,
   LaunchProgressEvent,
@@ -85,6 +87,58 @@ export const HomePage: React.FC<HomePageProps> = ({
   onQuickInstallVoiceChat,
 }) => {
   const [showConsole, setShowConsole] = useState(false);
+  const [modStatus, setModStatus] = useState<EmberModProfileStatus | null>(null);
+  const [preparingMod, setPreparingMod] = useState(false);
+  const [modError, setModError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setModError(null);
+    if (!selectedProfile) {
+      setModStatus(null);
+      return;
+    }
+
+    const syncSelectedProfileMod = async () => {
+      try {
+        const st = await window.ember.emberMod.getStatus(selectedProfile.id);
+        if (!active) return;
+        setModStatus(st);
+        if (st.compatible && st.emberModEnabled && (st.state === 'needs-install' || st.state === 'outdated')) {
+          setPreparingMod(true);
+          try {
+            const res = await window.ember.emberMod.ensure(selectedProfile.id);
+            if (active) setModStatus(res.status);
+          } catch (err) {
+            if (active) setModError(err instanceof Error ? err.message : String(err));
+          } finally {
+            if (active) setPreparingMod(false);
+          }
+        }
+      } catch (err) {
+        if (active) setModError(err instanceof Error ? err.message : String(err));
+      }
+    };
+
+    void syncSelectedProfileMod();
+    return () => {
+      active = false;
+    };
+  }, [selectedProfile?.id, selectedProfile?.minecraftVersion, selectedProfile?.loader, selectedProfile?.emberModEnabled]);
+
+  const handleRepairEmberMod = async () => {
+    if (!selectedProfile || preparingMod) return;
+    setPreparingMod(true);
+    setModError(null);
+    try {
+      const res = await window.ember.emberMod.repair(selectedProfile.id);
+      setModStatus(res.status);
+    } catch (err) {
+      setModError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPreparingMod(false);
+    }
+  };
 
   const modCount = selectedProfile
     ? selectedProfile.installedContent.filter((i) => i.contentType === 'mod' && i.enabled).length
@@ -372,6 +426,60 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
           </div>
 
+          {preparingMod && (
+            <div className="banner">
+              <Wrench size={15} color="var(--accent-hover)" style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+              <span>
+                <strong>Preparing Ember Client...</strong> Installing and verifying Ember mod files for{' '}
+                {selectedProfile?.name}.
+              </span>
+            </div>
+          )}
+
+          {!preparingMod && modError && (
+            <div className="banner banner-danger">
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+              <div className="row-between" style={{ flex: 1, flexWrap: 'wrap', gap: 8 }}>
+                <span>
+                  <strong>Ember Client mod verification failed:</strong> {modError}
+                </span>
+                <button
+                  type="button"
+                  className="ec-btn ec-btn-sm ec-btn-primary"
+                  onClick={() => void handleRepairEmberMod()}
+                >
+                  <Wrench size={13} aria-hidden="true" /> Retry / Repair
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!preparingMod && !modError && modStatus && (modStatus.state === 'unsupported' || modStatus.state === 'corrupted') && (
+            <div className={`banner ${modStatus.state === 'corrupted' ? 'banner-danger' : 'banner-warning'}`}>
+              <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+              <div className="row-between" style={{ flex: 1, flexWrap: 'wrap', gap: 8 }}>
+                <span>{modStatus.message}</span>
+                {modStatus.state === 'corrupted' ? (
+                  <button
+                    type="button"
+                    className="ec-btn ec-btn-sm ec-btn-primary"
+                    onClick={() => void handleRepairEmberMod()}
+                  >
+                    <Wrench size={13} aria-hidden="true" /> Repair Ember Files
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="ec-btn ec-btn-sm"
+                    onClick={() => onNavigate('profiles')}
+                  >
+                    Manage Profiles
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {!activeAccount && (
             <div className="banner banner-warning">
               <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
@@ -656,14 +764,40 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
               <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
                 <span className="badge">Java {selectedProfile.requiredJavaMajor}+</span>
-                <span className="badge">
-                  Ember HUD Module:{' '}
-                  {selectedProfile.loader === 'fabric'
-                    ? selectedProfile.emberModEnabled
-                      ? 'Enabled'
-                      : 'Disabled'
-                    : 'Fabric Only'}
+                <span
+                  className={`badge ${
+                    modStatus?.state === 'ready'
+                      ? 'badge-success'
+                      : modStatus?.state === 'unsupported' || modStatus?.state === 'corrupted'
+                        ? 'badge-warning'
+                        : ''
+                  }`}
+                >
+                  Ember Mod:{' '}
+                  {preparingMod
+                    ? 'Preparing...'
+                    : modStatus?.state === 'ready'
+                      ? `v${modStatus.matchedEntry?.modVersion ?? '1.0.0'} Verified`
+                      : modStatus?.state === 'disabled'
+                        ? 'Disabled'
+                        : modStatus?.state === 'unsupported'
+                          ? 'Unsupported'
+                          : modStatus?.state === 'corrupted'
+                            ? 'Needs Repair'
+                            : 'Pending'}
                 </span>
+                {modStatus?.compatible && selectedProfile.emberModEnabled && (
+                  <button
+                    type="button"
+                    className="ec-btn ec-btn-sm"
+                    disabled={preparingMod}
+                    onClick={() => void handleRepairEmberMod()}
+                    title="Re-verify and reinstall Ember-managed mod files for this profile"
+                  >
+                    <Wrench size={12} aria-hidden="true" />
+                    {preparingMod ? 'Preparing...' : 'Repair Ember Files'}
+                  </button>
+                )}
               </div>
             </section>
           )}

@@ -23,6 +23,8 @@ import type {
   DeviceCodePrompt,
   DownloadProgressEvent,
   EmberClientConfig,
+  EmberModInstallResult,
+  EmberModProfileStatus,
   GameLogEvent,
   InstallReviewPlan,
   JavaRuntimeInfo,
@@ -128,6 +130,12 @@ export interface EmberBridgeApi {
   emberConfig: {
     get: (profileId: string) => Promise<EmberClientConfig>;
     save: (profileId: string, config: EmberClientConfig) => Promise<EmberClientConfig>;
+  };
+  emberMod: {
+    supportedMatrix: () => Promise<EmberModProfileStatus['supportedTargets']>;
+    getStatus: (profileId: string) => Promise<EmberModProfileStatus>;
+    ensure: (profileId: string) => Promise<EmberModInstallResult>;
+    repair: (profileId: string) => Promise<EmberModInstallResult>;
   };
   catalog: {
     providerStatuses: () => Promise<ProviderStatus[]>;
@@ -450,6 +458,12 @@ const api: EmberBridgeApi = {
   emberConfig: {
     get: (profileId) => ipcRenderer.invoke('emberConfig:get', profileId),
     save: (profileId, config) => ipcRenderer.invoke('emberConfig:save', profileId, config),
+  },
+  emberMod: {
+    supportedMatrix: () => ipcRenderer.invoke('emberMod:matrix'),
+    getStatus: (profileId) => ipcRenderer.invoke('emberMod:status', profileId),
+    ensure: (profileId) => ipcRenderer.invoke('emberMod:ensure', profileId),
+    repair: (profileId) => ipcRenderer.invoke('emberMod:repair', profileId),
   },
   catalog: {
     providerStatuses: () => ipcRenderer.invoke('catalog:providerStatuses'),
