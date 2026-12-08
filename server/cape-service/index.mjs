@@ -176,6 +176,12 @@ function buildPlayerMultiplayerCosmeticsPayload(storeDb, capeDb, rawUuid, revisi
       const item = storeDb.items.find((it) => it.id === itemId);
       if (!item) continue;
       seen.add(itemId);
+      const rawTextures =
+        Array.isArray(item.modelTextures) && item.modelTextures.length > 0
+          ? item.modelTextures
+          : item.textureDataUrl
+            ? [{ index: 0, name: 'texture.png', dataUrl: item.textureDataUrl }]
+            : [];
       equippedList.push({
         id: item.id,
         slot,
@@ -183,8 +189,22 @@ function buildPlayerMultiplayerCosmeticsPayload(storeDb, capeDb, rawUuid, revisi
         category: item.category,
         rarity: item.rarity,
         previewColor: item.previewColor || '#dc2626',
-        hasTexture: Boolean(item.textureDataUrl),
-        textureUrl: item.textureDataUrl ? `/api/v1/cosmetics/texture/${encodeURIComponent(item.id)}` : null,
+        hasTexture: Boolean(item.textureDataUrl || rawTextures.length > 0),
+        textureUrl: item.textureDataUrl
+          ? `/api/v1/cosmetics/texture/${encodeURIComponent(item.id)}`
+          : rawTextures.length > 0
+            ? `/api/v1/cosmetics/texture/${encodeURIComponent(item.id)}/0`
+            : null,
+        textures: rawTextures.map((t, idx) => ({
+          index: typeof t.index === 'number' ? t.index : idx,
+          name: t.name || `texture_${idx}.png`,
+          url: `/api/v1/cosmetics/texture/${encodeURIComponent(item.id)}/${idx}`,
+          width: t.width || null,
+          height: t.height || null,
+          uvWidth: t.uvWidth || null,
+          uvHeight: t.uvHeight || null,
+        })),
+        animations: Array.isArray(item.modelAnimations) ? item.modelAnimations : [],
         modelTransform: item.modelTransform || null,
         javaModels: Array.isArray(item.javaModels)
           ? item.javaModels.map((jm) => ({
@@ -827,12 +847,21 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { revision: meta.revision, players });
     }
 
-    const mpTexMatch = pathname.match(/^\/api\/v1\/cosmetics\/texture\/([0-9a-zA-Z_-]+)$/);
+    const mpTexMatch = pathname.match(/^\/api\/v1\/cosmetics\/texture\/([0-9a-zA-Z_-]+)(?:\/(\d+))?$/);
     if (method === 'GET' && mpTexMatch) {
       const itemId = mpTexMatch[1];
+      const texIndex = mpTexMatch[2] !== undefined ? parseInt(mpTexMatch[2], 10) : 0;
       const storeDb = loadStoreDb();
       const item = storeDb.items.find((i) => i.id === itemId);
-      const pngBuf = item ? decodePngDataUrl(item.textureDataUrl) : null;
+      let rawDataUrl = null;
+      if (item) {
+        if (Array.isArray(item.modelTextures) && item.modelTextures[texIndex]?.dataUrl) {
+          rawDataUrl = item.modelTextures[texIndex].dataUrl;
+        } else if (texIndex === 0) {
+          rawDataUrl = item.textureDataUrl;
+        }
+      }
+      const pngBuf = decodePngDataUrl(rawDataUrl);
       if (!pngBuf) {
         return sendJson(res, 404, { error: 'Cosmetic PNG texture not found.' });
       }

@@ -20,8 +20,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvents;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -67,8 +69,8 @@ public final class EmberMenuScreen extends Screen {
 
     private int cosmeticScroll = 0;
     private String selectedCosmeticId = null;
-    private String cosmeticActionFeedback = "";
-    private boolean cosmeticBusy = false;
+    private volatile String cosmeticActionFeedback = "";
+    private volatile boolean cosmeticBusy = false;
 
     private boolean confirmResetAll = false;
     private String settingsFeedback = "";
@@ -290,6 +292,9 @@ public final class EmberMenuScreen extends Screen {
         int totalContentH = Math.max(0, (drawY + settingsScroll) - listTop);
         int maxScroll = Math.max(0, totalContentH - (listBottom - listTop));
         if (settingsScroll > maxScroll) settingsScroll = maxScroll;
+        if (maxScroll > 0) {
+            drawScrollbar(g, rightX + rightW - 5, listTop, 3, listBottom - listTop, settingsScroll, maxScroll);
+        }
     }
 
     private int getSettingRowHeight(Setting<?> setting) {
@@ -308,36 +313,34 @@ public final class EmberMenuScreen extends Screen {
             int mouseX, int mouseY,
             int clipTop, int clipBottom
     ) {
-        g.fill(x, y, x + w, y + h, COL_BG_HEADER);
-        g.outline(x, y, w, h, COL_BORDER_SUBTLE);
-        boolean rowVisible = y >= clipTop - 2 && y + h <= clipBottom + 2;
+        boolean rowHovered = isInside(mouseX, mouseY, x, Math.max(y, clipTop), w, Math.max(0, Math.min(y + h, clipBottom) - Math.max(y, clipTop)));
+        boolean isWholeRowInteractive = setting instanceof ToggleSetting
+                || setting instanceof ChoiceSetting
+                || setting instanceof KeybindSetting;
+        g.fill(x, y, x + w, y + h, (isWholeRowInteractive && rowHovered) ? 0xF01C151A : COL_BG_HEADER);
+        g.outline(x, y, w, h, (isWholeRowInteractive && rowHovered) ? COL_BORDER : COL_BORDER_SUBTLE);
 
         if (setting instanceof ToggleSetting toggle) {
             g.text(font, trimText(toggle.getDisplayName(), w - 50), x + 8, y + 9, COL_TEXT_PRIMARY);
             int px = x + w - 40;
             int py = y + 6;
             drawTogglePill(g, px, py, 32, 14, toggle.getValue());
-            if (rowVisible) {
-                addHit(px, py, 32, 14, () -> {
-                    toggle.toggle();
-                    EmberClientMod.getConfigManager().save();
-                });
-            }
+            addClippedHit(x, y, w, h, clipTop, clipBottom, (mx, my) -> {
+                toggle.toggle();
+                EmberClientMod.getConfigManager().save();
+            });
         } else if (setting instanceof ChoiceSetting choice) {
             g.text(font, trimText(choice.getDisplayName(), w - 108), x + 8, y + 9, COL_TEXT_PRIMARY);
             int btnW = Math.min(98, Math.max(66, font.width(choice.getValue()) + 16));
             int bx = x + w - btnW - 8;
             int by = y + 5;
-            boolean hov = isInside(mouseX, mouseY, bx, by, btnW, 16);
-            g.fill(bx, by, bx + btnW, by + 16, hov ? COL_CRIMSON_SOFT : COL_BG_CARD);
-            g.outline(bx, by, btnW, 16, hov ? COL_CRIMSON : COL_BORDER);
+            g.fill(bx, by, bx + btnW, by + 16, rowHovered ? COL_CRIMSON_SOFT : COL_BG_CARD);
+            g.outline(bx, by, btnW, 16, rowHovered ? COL_CRIMSON : COL_BORDER);
             g.centeredText(font, trimText(choice.getValue(), btnW - 8), bx + btnW / 2, by + 4, COL_TEXT_PRIMARY);
-            if (rowVisible) {
-                addHit(bx, by, btnW, 16, () -> {
-                    choice.cycleNext();
-                    EmberClientMod.getConfigManager().save();
-                });
-            }
+            addClippedHit(x, y, w, h, clipTop, clipBottom, (mx, my) -> {
+                choice.cycleNext();
+                EmberClientMod.getConfigManager().save();
+            });
         } else if (setting instanceof SliderSetting slider) {
             g.text(font, slider.getDisplayName(), x + 8, y + 6, COL_TEXT_PRIMARY);
             String valStr = slider.formatValue();
@@ -346,17 +349,15 @@ public final class EmberMenuScreen extends Screen {
             int trackY = y + 21;
             int trackW = w - 16;
             drawSliderTrack(g, trackX, trackY, trackW, 6, slider.getNormalized());
-            if (rowVisible) {
-                addHit(trackX, trackY - 3, trackW, 12, () -> {
-                    double norm = (mouseX - trackX) / (double) Math.max(1, trackW);
-                    slider.setFromNormalized(norm);
+            addClippedHit(trackX - 2, trackY - 5, trackW + 4, 16, clipTop, clipBottom, (mx, my) -> {
+                double norm = Math.max(0.0, Math.min(1.0, (mx - trackX) / (double) Math.max(1, trackW)));
+                slider.setFromNormalized(norm);
+                EmberClientMod.getConfigManager().save();
+                activeSliderDrag = new SliderDragTarget(trackX, trackW, v -> {
+                    slider.setFromNormalized(v);
                     EmberClientMod.getConfigManager().save();
-                    activeSliderDrag = new SliderDragTarget(trackX, trackW, v -> {
-                        slider.setFromNormalized(v);
-                        EmberClientMod.getConfigManager().save();
-                    });
                 });
-            }
+            });
         } else if (setting instanceof ColorSetting color) {
             g.text(font, color.getDisplayName(), x + 8, y + 6, COL_TEXT_PRIMARY);
             String hex = color.toHex();
@@ -369,12 +370,10 @@ public final class EmberMenuScreen extends Screen {
                 g.fill(sx, sy, sx + 14, sy + 12, 0xFF000000 | rgb);
                 g.outline(sx, sy, 14, 12, active ? 0xFFFFFFFF : COL_BORDER_SUBTLE);
                 final int pick = rgb;
-                if (rowVisible) {
-                    addHit(sx, sy, 14, 12, () -> {
-                        color.setValue(pick);
-                        EmberClientMod.getConfigManager().save();
-                    });
-                }
+                addClippedHit(sx - 1, sy - 1, 16, 14, clipTop, clipBottom, (mx, my) -> {
+                    color.setValue(pick);
+                    EmberClientMod.getConfigManager().save();
+                });
                 sx += 19;
             }
         } else if (setting instanceof KeybindSetting kb) {
@@ -384,12 +383,10 @@ public final class EmberMenuScreen extends Screen {
             int btnW = Math.max(66, font.width(label) + 14);
             int bx = x + w - btnW - 8;
             int by = y + 5;
-            g.fill(bx, by, bx + btnW, by + 16, capturing ? COL_CRIMSON : COL_BG_CARD);
+            g.fill(bx, by, bx + btnW, by + 16, capturing ? COL_CRIMSON : (rowHovered ? COL_CRIMSON_SOFT : COL_BG_CARD));
             g.outline(bx, by, btnW, 16, capturing ? 0xFFFFFFFF : COL_BORDER);
             g.centeredText(font, label, bx + btnW / 2, by + 4, COL_TEXT_PRIMARY);
-            if (rowVisible) {
-                addHit(bx, by, btnW, 16, () -> capturingKeybind = capturing ? null : kb);
-            }
+            addClippedHit(x, y, w, h, clipTop, clipBottom, (mx, my) -> capturingKeybind = capturing ? null : kb);
         } else if (setting instanceof HudPositionSetting pos) {
             g.text(font, pos.getDisplayName(), x + 8, y + 6, COL_TEXT_PRIMARY);
             String[] labels = {"TL", "TR", "BL", "BR"};
@@ -404,12 +401,10 @@ public final class EmberMenuScreen extends Screen {
                 g.centeredText(font, labels[i], bx + 10, by + 3, COL_TEXT_SECONDARY);
                 final float tx = coords[i][0];
                 final float ty = coords[i][1];
-                if (rowVisible) {
-                    addHit(bx, by, 21, 13, () -> {
-                        pos.setPosition(tx, ty);
-                        EmberClientMod.getConfigManager().save();
-                    });
-                }
+                addClippedHit(bx, by, 21, 13, clipTop, clipBottom, (mx, my) -> {
+                    pos.setPosition(tx, ty);
+                    EmberClientMod.getConfigManager().save();
+                });
             }
 
             int trackX = x + 28;
@@ -418,33 +413,29 @@ public final class EmberMenuScreen extends Screen {
             String xPct = Math.round(pos.getX() * 100f) + "%";
             g.text(font, xPct, x + w - font.width(xPct) - 8, y + 23, COL_TEXT_SECONDARY);
             drawSliderTrack(g, trackX, y + 24, trackW, 6, pos.getX() / 0.95f);
-            if (rowVisible) {
-                addHit(trackX, y + 21, trackW, 12, () -> {
-                    double norm = Math.max(0.0, Math.min(1.0, (mouseX - trackX) / (double) Math.max(1, trackW)));
-                    pos.setPosition((float) (norm * 0.95), pos.getY());
+            addClippedHit(trackX - 2, y + 20, trackW + 4, 14, clipTop, clipBottom, (mx, my) -> {
+                double norm = Math.max(0.0, Math.min(1.0, (mx - trackX) / (double) Math.max(1, trackW)));
+                pos.setPosition((float) (norm * 0.95), pos.getY());
+                EmberClientMod.getConfigManager().save();
+                activeSliderDrag = new SliderDragTarget(trackX, trackW, v -> {
+                    pos.setPosition((float) (v * 0.95), pos.getY());
                     EmberClientMod.getConfigManager().save();
-                    activeSliderDrag = new SliderDragTarget(trackX, trackW, v -> {
-                        pos.setPosition((float) (v * 0.95), pos.getY());
-                        EmberClientMod.getConfigManager().save();
-                    });
                 });
-            }
+            });
 
             g.text(font, "Y", x + 10, y + 43, COL_TEXT_MUTED);
             String yPct = Math.round(pos.getY() * 100f) + "%";
             g.text(font, yPct, x + w - font.width(yPct) - 8, y + 43, COL_TEXT_SECONDARY);
             drawSliderTrack(g, trackX, y + 44, trackW, 6, pos.getY() / 0.95f);
-            if (rowVisible) {
-                addHit(trackX, y + 41, trackW, 12, () -> {
-                    double norm = Math.max(0.0, Math.min(1.0, (mouseX - trackX) / (double) Math.max(1, trackW)));
-                    pos.setPosition(pos.getX(), (float) (norm * 0.95));
+            addClippedHit(trackX - 2, y + 40, trackW + 4, 14, clipTop, clipBottom, (mx, my) -> {
+                double norm = Math.max(0.0, Math.min(1.0, (mx - trackX) / (double) Math.max(1, trackW)));
+                pos.setPosition(pos.getX(), (float) (norm * 0.95));
+                EmberClientMod.getConfigManager().save();
+                activeSliderDrag = new SliderDragTarget(trackX, trackW, v -> {
+                    pos.setPosition(pos.getX(), (float) (v * 0.95));
                     EmberClientMod.getConfigManager().save();
-                    activeSliderDrag = new SliderDragTarget(trackX, trackW, v -> {
-                        pos.setPosition(pos.getX(), (float) (v * 0.95));
-                        EmberClientMod.getConfigManager().save();
-                    });
                 });
-            }
+            });
         }
     }
 
@@ -522,12 +513,10 @@ public final class EmberMenuScreen extends Screen {
                     String meta = item.category().toUpperCase() + " • " + item.status().getLabel();
                     g.text(font, trimText(meta, listW - 56), contentX + 40, rowY + 20, item.status().getColor());
 
-                    if (rowY >= bodyY && rowY + rowH <= bodyY + bodyH) {
-                        addHit(contentX + 6, rowY, listW - 12, rowH, () -> {
-                            selectedCosmeticId = item.id();
-                            cosmeticActionFeedback = "";
-                        });
-                    }
+                    addClippedHit(contentX + 6, rowY, listW - 12, rowH, bodyY + 2, bodyY + bodyH - 2, (mx, my) -> {
+                        selectedCosmeticId = item.id();
+                        cosmeticActionFeedback = "";
+                    });
                 }
                 rowY += rowH + 5;
             }
@@ -535,6 +524,9 @@ public final class EmberMenuScreen extends Screen {
 
             int maxScroll = Math.max(0, (items.size() * 43 + 8) - bodyH);
             if (cosmeticScroll > maxScroll) cosmeticScroll = maxScroll;
+            if (maxScroll > 0) {
+                drawScrollbar(g, contentX + listW - 5, bodyY + 4, 3, bodyH - 8, cosmeticScroll, maxScroll);
+            }
         }
 
         g.fill(prevX, bodyY, prevX + prevW, bodyY + bodyH, COL_BG_CARD);
@@ -640,7 +632,7 @@ public final class EmberMenuScreen extends Screen {
         int tX = contentX + contentW - 44;
         int tY = curY + 37;
         drawTogglePill(g, tX, tY, 32, 14, cfg.isMenuTransitionsEnabled());
-        addHit(tX, tY, 32, 14, () -> {
+        addHit(contentX + 8, curY + 35, contentW - 16, 18, () -> {
             cfg.setMenuTransitionsEnabled(!cfg.isMenuTransitionsEnabled());
             cfg.save();
         });
@@ -651,8 +643,8 @@ public final class EmberMenuScreen extends Screen {
         drawSliderTrack(g, sX, curY + 58, sW, 6, (cfg.getMenuBackdropOpacity() - 0.35f) / 0.60f);
         String opPct = Math.round(cfg.getMenuBackdropOpacity() * 100f) + "%";
         g.text(font, opPct, contentX + contentW - font.width(opPct) - 10, curY + 57, COL_TEXT_PRIMARY);
-        addHit(sX, curY + 54, sW, 14, () -> {
-            double norm = Math.max(0.0, Math.min(1.0, (mouseX - sX) / (double) Math.max(1, sW)));
+        addHit(sX - 2, curY + 53, sW + 4, 16, (mx, my) -> {
+            double norm = Math.max(0.0, Math.min(1.0, (mx - sX) / (double) Math.max(1, sW)));
             cfg.setMenuBackdropOpacity((float) (0.35 + norm * 0.60));
             cfg.save();
             activeSliderDrag = new SliderDragTarget(sX, sW, v -> {
@@ -725,7 +717,10 @@ public final class EmberMenuScreen extends Screen {
             for (int i = hitRects.size() - 1; i >= 0; i--) {
                 HitRect rect = hitRects.get(i);
                 if (isInside(event.x(), event.y(), rect.x, rect.y, rect.w, rect.h)) {
-                    rect.onClick.run();
+                    if (minecraft != null) {
+                        minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
+                    }
+                    rect.onClick.accept(event.x(), event.y());
                     return true;
                 }
             }
@@ -843,15 +838,40 @@ public final class EmberMenuScreen extends Screen {
         return lines;
     }
 
+    private void drawScrollbar(GuiGraphicsExtractor g, int x, int y, int w, int h, int scroll, int maxScroll) {
+        if (h <= 8 || maxScroll <= 0) return;
+        g.fill(x, y, x + w, y + h, 0x661C181C);
+        int thumbH = Math.max(18, Math.round(h * (h / (float) (h + maxScroll))));
+        int thumbY = y + Math.round((h - thumbH) * (scroll / (float) maxScroll));
+        g.fill(x, thumbY, x + w, thumbY + thumbH, COL_CRIMSON);
+    }
+
     private void addHit(int x, int y, int w, int h, Runnable action) {
+        hitRects.add(new HitRect(x, y, w, h, (mx, my) -> action.run()));
+    }
+
+    private void addHit(int x, int y, int w, int h, ClickHandler action) {
         hitRects.add(new HitRect(x, y, w, h, action));
+    }
+
+    private void addClippedHit(int x, int y, int w, int h, int clipTop, int clipBottom, ClickHandler action) {
+        int top = Math.max(y, clipTop);
+        int bottom = Math.min(y + h, clipBottom);
+        if (bottom > top) {
+            hitRects.add(new HitRect(x, top, w, bottom - top, action));
+        }
     }
 
     private static boolean isInside(double mx, double my, int x, int y, int w, int h) {
         return mx >= x && mx <= x + w && my >= y && my <= y + h;
     }
 
-    private record HitRect(int x, int y, int w, int h, Runnable onClick) {}
+    @FunctionalInterface
+    private interface ClickHandler {
+        void accept(double mx, double my);
+    }
+
+    private record HitRect(int x, int y, int w, int h, ClickHandler onClick) {}
 
     private record SliderDragTarget(int trackX, int trackW, java.util.function.DoubleConsumer onChange) {}
 }

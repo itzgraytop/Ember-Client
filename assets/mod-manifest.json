@@ -11,7 +11,7 @@
       "fileName": "ember-client-1.0.0-mc26.3-fabric.jar",
       "packagedRelativePath": "ember-client-mod/dist/ember-client-1.0.0-mc26.3-fabric.jar",
       "downloadUrl": "",
-      "sha256": "94ecfcf27b9b72444724f99cdcf76299ccc7c4563d160a20f6c634b5d3b903e3",
+      "sha256": "6518148ea46e4d29fc4da72c30c89f96ef97fc70a460d6b2035f4a41e39f50ea",
       "dependencies": [
         {
           "modId": "fabric-api",
@@ -34,7 +34,7 @@
       "fileName": "ember-client-1.0.0-mc1.21.1-fabric.jar",
       "packagedRelativePath": "ember-client-mod/dist/ember-client-1.0.0-mc1.21.1-fabric.jar",
       "downloadUrl": "",
-      "sha256": "99fe32e373ae58a46b42cb4c8b210453a177c6aebeb4fdaf06ebc668f23531c1",
+      "sha256": "ed95eab19ea440b7e8bcd455a3439a15ec4e60088216c2f66145b9e038818a3f",
       "dependencies": [
         {
           "modId": "fabric-api",

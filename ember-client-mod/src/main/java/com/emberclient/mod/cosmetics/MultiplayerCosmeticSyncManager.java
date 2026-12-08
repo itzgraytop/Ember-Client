@@ -20,15 +20,16 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Fetches and caches equipped 3D cosmetics & PNG textures for BOTH the local player
- * and other Ember Client players in the world via /api/v1/cosmetics/player/{uuid}
- * and /api/v1/cosmetics/texture/{itemId}.
+ * Fetches and caches equipped 3D cosmetics, multi-texture PNGs, and Blockbench animations
+ * for BOTH the local player and other Ember Client players in the world via
+ * /api/v1/cosmetics/player/{uuid} and /api/v1/cosmetics/texture/{itemId}/{texIndex}.
  */
 public final class MultiplayerCosmeticSyncManager {
     public record ModelTransform(
@@ -42,12 +43,44 @@ public final class MultiplayerCosmeticSyncManager {
         }
     }
 
+    public record TextureSlot(
+            int index,
+            String name,
+            String url,
+            int uvWidth,
+            int uvHeight
+    ) {}
+
+    public record AnimKeyframe(
+            float time,
+            float x,
+            float y,
+            float z,
+            String interpolation
+    ) {}
+
+    public record BoneAnim(
+            String boneName,
+            List<AnimKeyframe> rotation,
+            List<AnimKeyframe> position,
+            List<AnimKeyframe> scale
+    ) {}
+
+    public record ModelAnimation(
+            String name,
+            float length,
+            String loop,
+            List<BoneAnim> bones
+    ) {}
+
     public record EquippedCosmeticRenderData(
             String id,
             String name,
             String category,
             int previewColor,
             String textureUrl,
+            List<TextureSlot> textures,
+            List<ModelAnimation> animations,
             ModelTransform transform,
             JavaModelGeometryParser.ParsedModel parsedModel
     ) {}
@@ -92,10 +125,14 @@ public final class MultiplayerCosmeticSyncManager {
     }
 
     public static Identifier getCosmeticTexture(String itemId, String textureRelativeOrAbsUrl) {
+        return getCosmeticTexture(itemId, 0, textureRelativeOrAbsUrl);
+    }
+
+    public static Identifier getCosmeticTexture(String itemId, int texIndex, String textureRelativeOrAbsUrl) {
         if (itemId == null || textureRelativeOrAbsUrl == null || textureRelativeOrAbsUrl.isBlank()) {
             return null;
         }
-        String safeKey = itemId.toLowerCase().replaceAll("[^a-z0-9_/-]", "_");
+        String safeKey = itemId.toLowerCase().replaceAll("[^a-z0-9_/-]", "_") + "_t" + Math.max(0, texIndex);
         Identifier existing = REMOTE_TEXTURES.get(safeKey);
         if (existing != null) return existing;
 
@@ -125,7 +162,7 @@ public final class MultiplayerCosmeticSyncManager {
                                 mc.getTextureManager().registerTexture(texId, new NativeImageBackedTexture(img));
                                 REMOTE_TEXTURES.put(safeKey, texId);
                             } catch (Exception ex) {
-                                EmberClientMod.LOGGER.warn("Invalid remote cosmetic PNG for {}: {}", itemId, ex.getMessage());
+                                EmberClientMod.LOGGER.warn("Invalid remote cosmetic PNG for {}[{}]: {}", itemId, texIndex, ex.getMessage());
                             }
                         });
                     })
@@ -182,7 +219,6 @@ public final class MultiplayerCosmeticSyncManager {
                     int previewColor = parseHex(getStr(obj, "previewColor", "#dc2626"), 0xDC2626);
                     String texUrl = getStr(obj, "textureUrl", null);
 
-                    // Parse transform
                     ModelTransform tf = ModelTransform.defaults();
                     if (obj.has("modelTransform") && obj.get("modelTransform").isJsonObject()) {
                         JsonObject t = obj.getAsJsonObject("modelTransform");
@@ -198,16 +234,13 @@ public final class MultiplayerCosmeticSyncManager {
                         );
                     }
 
-                    // Parse first Java model if present
                     JavaModelGeometryParser.ParsedModel parsedModel = null;
                     if (obj.has("javaModels") && obj.get("javaModels").isJsonArray()) {
                         JsonArray models = obj.getAsJsonArray("javaModels");
                         if (!models.isEmpty() && models.get(0).isJsonObject()) {
                             JsonObject jm = models.get(0).getAsJsonObject();
-                            int tw = jm.has("textureWidth") && jm.get("textureWidth").isJsonPrimitive()
-                                    ? jm.get("textureWidth").getAsInt() : 64;
-                            int th = jm.has("textureHeight") && jm.get("textureHeight").isJsonPrimitive()
-                                    ? jm.get("textureHeight").getAsInt() : 64;
+                            int tw = getInt(jm, "textureWidth", 64);
+                            int th = getInt(jm, "textureHeight", 64);
                             String content = getStr(jm, "content", "");
                             JavaModelGeometryParser.ParsedModel parsed = JavaModelGeometryParser.parse(content, tw, th);
                             if (!parsed.isEmpty()) {
@@ -216,20 +249,43 @@ public final class MultiplayerCosmeticSyncManager {
                         }
                     }
 
-                    // Sync store cape texture into cape cache for other players in world!
                     if ("cape".equals(category) && parsedModel == null && texUrl != null) {
                         hasStoreCape = true;
                         fetchRemoteCapeIntoCache(cleanUuid, baseUrl + texUrl);
                         continue;
                     }
 
-                    // Pre-warm remote texture for 3D cosmetic
-                    if (texUrl != null) {
-                        getCosmeticTexture(id, texUrl);
+                    List<TextureSlot> textureSlots = new ArrayList<>();
+                    if (obj.has("textures") && obj.get("textures").isJsonArray()) {
+                        JsonArray tArr = obj.getAsJsonArray("textures");
+                        for (int i = 0; i < tArr.size(); i++) {
+                            if (!tArr.get(i).isJsonObject()) continue;
+                            JsonObject to = tArr.get(i).getAsJsonObject();
+                            int idx = getInt(to, "index", i);
+                            String tName = getStr(to, "name", "texture_" + idx + ".png");
+                            String tUrl = getStr(to, "url", null);
+                            int uvW = getInt(to, "uvWidth", getInt(to, "width", 0));
+                            int uvH = getInt(to, "uvHeight", getInt(to, "height", 0));
+                            if (tUrl != null && !tUrl.isBlank()) {
+                                textureSlots.add(new TextureSlot(idx, tName, tUrl, uvW, uvH));
+                                getCosmeticTexture(id, idx, tUrl);
+                            }
+                        }
+                    }
+                    if (textureSlots.isEmpty() && texUrl != null && !texUrl.isBlank()) {
+                        int fallbackW = parsedModel != null ? parsedModel.textureWidth() : 64;
+                        int fallbackH = parsedModel != null ? parsedModel.textureHeight() : 64;
+                        textureSlots.add(new TextureSlot(0, "texture.png", texUrl, fallbackW, fallbackH));
+                        getCosmeticTexture(id, 0, texUrl);
                     }
 
+                    List<ModelAnimation> animations = parseAnimations(obj);
+
                     equippedList.add(new EquippedCosmeticRenderData(
-                            id, name, category, previewColor, texUrl, tf, parsedModel
+                            id, name, category, previewColor, texUrl,
+                            Collections.unmodifiableList(textureSlots),
+                            Collections.unmodifiableList(animations),
+                            tf, parsedModel
                     ));
                 }
             }
@@ -248,6 +304,62 @@ public final class MultiplayerCosmeticSyncManager {
         } catch (Exception ex) {
             EmberClientMod.LOGGER.warn("Failed parsing multiplayer cosmetics for {}: {}", cleanUuid, ex.getMessage());
         }
+    }
+
+    private static List<ModelAnimation> parseAnimations(JsonObject itemObj) {
+        if (itemObj == null || !itemObj.has("animations") || !itemObj.get("animations").isJsonArray()) {
+            return List.of();
+        }
+        List<ModelAnimation> out = new ArrayList<>();
+        for (JsonElement el : itemObj.getAsJsonArray("animations")) {
+            if (!el.isJsonObject()) continue;
+            JsonObject ao = el.getAsJsonObject();
+            String name = getStr(ao, "name", "animation");
+            float length = Math.max(0.05f, getFloat(ao, "length", 1.0f));
+            String loop = getStr(ao, "loop", "loop").toLowerCase();
+            List<BoneAnim> bones = new ArrayList<>();
+            if (ao.has("bones") && ao.get("bones").isJsonArray()) {
+                for (JsonElement bel : ao.getAsJsonArray("bones")) {
+                    if (!bel.isJsonObject()) continue;
+                    JsonObject bo = bel.getAsJsonObject();
+                    String boneName = getStr(bo, "boneName", "");
+                    if (boneName.isBlank()) continue;
+                    List<AnimKeyframe> rot = parseKeyframeList(bo, "rotation");
+                    List<AnimKeyframe> pos = parseKeyframeList(bo, "position");
+                    List<AnimKeyframe> scl = parseKeyframeList(bo, "scale");
+                    if (!rot.isEmpty() || !pos.isEmpty() || !scl.isEmpty()) {
+                        bones.add(new BoneAnim(boneName, rot, pos, scl));
+                    }
+                }
+            }
+            if (!bones.isEmpty()) {
+                out.add(new ModelAnimation(name, length, loop, Collections.unmodifiableList(bones)));
+            }
+        }
+        return out;
+    }
+
+    private static List<AnimKeyframe> parseKeyframeList(JsonObject boneObj, String key) {
+        if (!boneObj.has(key) || !boneObj.get(key).isJsonArray()) return List.of();
+        List<AnimKeyframe> list = new ArrayList<>();
+        for (JsonElement el : boneObj.getAsJsonArray(key)) {
+            if (!el.isJsonObject()) continue;
+            JsonObject ko = el.getAsJsonObject();
+            float time = Math.max(0f, getFloat(ko, "time", 0f));
+            String interp = getStr(ko, "interpolation", "linear").toLowerCase();
+            float x = 0f, y = 0f, z = 0f;
+            if (ko.has("value") && ko.get("value").isJsonArray()) {
+                JsonArray va = ko.getAsJsonArray("value");
+                if (va.size() >= 3) {
+                    x = va.get(0).isJsonPrimitive() ? va.get(0).getAsFloat() : 0f;
+                    y = va.get(1).isJsonPrimitive() ? va.get(1).getAsFloat() : 0f;
+                    z = va.get(2).isJsonPrimitive() ? va.get(2).getAsFloat() : 0f;
+                }
+            }
+            list.add(new AnimKeyframe(time, x, y, z, interp));
+        }
+        list.sort(Comparator.comparingDouble(AnimKeyframe::time));
+        return Collections.unmodifiableList(list);
     }
 
     private static void fetchRemoteCapeIntoCache(String cleanUuid, String fullUrl) {
@@ -272,10 +384,17 @@ public final class MultiplayerCosmeticSyncManager {
         return el.getAsString();
     }
 
+    private static int getInt(JsonObject obj, String key, int fallback) {
+        if (obj == null || !obj.has(key)) return fallback;
+        JsonElement el = obj.get(key);
+        if (el == null || el.isJsonNull() || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isNumber()) return fallback;
+        return el.getAsInt();
+    }
+
     private static float getFloat(JsonObject obj, String key, float fallback) {
         if (obj == null || !obj.has(key)) return fallback;
         JsonElement el = obj.get(key);
-        if (el == null || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isNumber()) return fallback;
+        if (el == null || el.isJsonNull() || !el.isJsonPrimitive() || !el.getAsJsonPrimitive().isNumber()) return fallback;
         return el.getAsFloat();
     }
 

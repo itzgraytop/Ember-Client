@@ -7,12 +7,14 @@ import com.emberclient.mod.module.setting.ColorSetting;
 import com.emberclient.mod.module.setting.HudPositionSetting;
 import com.emberclient.mod.module.setting.ScaleSetting;
 import com.emberclient.mod.module.setting.ToggleSetting;
+import com.emberclient.mod.ui.EmberMenuScreen;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -123,9 +125,14 @@ public final class ArmorHudModule extends EmberModule {
 
         List<ArmorEntry> entries = collectEquippedArmor(mc);
         if (entries.isEmpty()) {
-            if (onlyWhenEquipped.getValue()) return;
-            renderEmptyPlaceholder(graphics, mc);
-            return;
+            if (mc.gui.screen() instanceof EmberMenuScreen) {
+                // Live preview while configuring Armor HUD in the Ember menu even with no armor equipped
+                entries = buildPreviewEntries();
+            } else {
+                if (onlyWhenEquipped.getValue()) return;
+                renderEmptyPlaceholder(graphics, mc);
+                return;
+            }
         }
 
         boolean icons = showIcons.getValue();
@@ -261,6 +268,23 @@ public final class ArmorHudModule extends EmberModule {
     private void drawPanel(GuiGraphicsExtractor g, int x, int y, int w, int h) {
         g.fill(x, y, x + w, y + h, 0xCC110D10);
         g.outline(x, y, w, h, accentColor.getArgb(0xB8));
+    }
+
+    private List<ArmorEntry> buildPreviewEntries() {
+        ItemStack[] previewStacks = {
+                new ItemStack(Items.NETHERITE_HELMET),
+                new ItemStack(Items.NETHERITE_CHESTPLATE),
+                new ItemStack(Items.NETHERITE_LEGGINGS),
+                new ItemStack(Items.NETHERITE_BOOTS)
+        };
+        int[] sampleDamage = {40, 120, 210, 320};
+        List<ArmorEntry> list = new ArrayList<>(4);
+        for (int i = 0; i < previewStacks.length; i++) {
+            ItemStack st = previewStacks[i];
+            st.setDamageValue(Math.min(st.getMaxDamage() - 1, sampleDamage[i]));
+            list.add(new ArmorEntry(st, formatDurability(st), pickDurabilityColor(st)));
+        }
+        return list;
     }
 
     private List<ArmorEntry> collectEquippedArmor(Minecraft mc) {

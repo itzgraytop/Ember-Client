@@ -7,12 +7,14 @@ import com.emberclient.mod.module.setting.ColorSetting;
 import com.emberclient.mod.module.setting.HudPositionSetting;
 import com.emberclient.mod.module.setting.ScaleSetting;
 import com.emberclient.mod.module.setting.ToggleSetting;
+import com.emberclient.mod.ui.EmberMenuScreen;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.render.RenderTickCounter;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -123,11 +125,15 @@ public final class ArmorHudModule extends EmberModule {
 
         List<ArmorEntry> entries = collectEquippedArmor(mc);
         if (entries.isEmpty()) {
-            if (onlyWhenEquipped.getValue()) {
+            if (mc.currentScreen instanceof EmberMenuScreen) {
+                entries = buildPreviewEntries();
+            } else {
+                if (onlyWhenEquipped.getValue()) {
+                    return;
+                }
+                renderEmptyPlaceholder(context, mc);
                 return;
             }
-            renderEmptyPlaceholder(context, mc);
-            return;
         }
 
         boolean icons = showIcons.getValue();
@@ -265,6 +271,23 @@ public final class ArmorHudModule extends EmberModule {
     private void drawPanel(DrawContext ctx, int x, int y, int w, int h) {
         ctx.fill(x, y, x + w, y + h, 0xCC110D10);
         ctx.drawBorder(x, y, w, h, accentColor.getArgb(0xB8));
+    }
+
+    private List<ArmorEntry> buildPreviewEntries() {
+        ItemStack[] previewStacks = {
+                new ItemStack(Items.NETHERITE_HELMET),
+                new ItemStack(Items.NETHERITE_CHESTPLATE),
+                new ItemStack(Items.NETHERITE_LEGGINGS),
+                new ItemStack(Items.NETHERITE_BOOTS)
+        };
+        int[] sampleDamage = {40, 120, 210, 320};
+        List<ArmorEntry> list = new ArrayList<>(4);
+        for (int i = 0; i < previewStacks.length; i++) {
+            ItemStack st = previewStacks[i];
+            st.setDamage(Math.min(st.getMaxDamage() - 1, sampleDamage[i]));
+            list.add(new ArmorEntry(st, formatDurability(st), pickDurabilityColor(st)));
+        }
+        return list;
     }
 
     private List<ArmorEntry> collectEquippedArmor(MinecraftClient mc) {
