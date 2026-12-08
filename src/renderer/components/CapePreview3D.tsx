@@ -1167,7 +1167,17 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             const boxUvs = mcBoxUvs(cube.uv[0], cube.uv[1], sw, sh, sd, cube.mirror);
             const uvs = cube.faceUvs ? { ...boxUvs, ...cube.faceUvs } : boxUvs;
 
+            const isFlatX = sw === 0;
+            const isFlatY = sh === 0;
+            const isFlatZ = sd === 0;
+            const isFlat = isFlatX || isFlatY || isFlatZ;
+
             for (const fd of faceDefs) {
+              // Skip zero-area edge faces on flat planes
+              if (isFlatZ && fd.side !== 'front' && fd.side !== 'back') continue;
+              if (isFlatX && fd.side !== 'left' && fd.side !== 'right') continue;
+              if (isFlatY && fd.side !== 'top' && fd.side !== 'bottom') continue;
+
               const [i0, i1, i2, i3] = fd.indices;
               const p0 = projected[i0];
               const p1 = projected[i1];
@@ -1175,9 +1185,13 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
               const p3 = projected[i3];
 
               const cross = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
-              // Always backface-cull (flat planes already have opposite-wound front & back faces,
-              // so culling prevents back textures from overwriting front textures and skips 0-area edges)
-              if (cross <= 0) continue;
+              if (isFlat) {
+                // Render flat planes double-sided (matching Blockbench & Minecraft EntityCutoutNoCull)
+                // while sorting the camera-facing side in front of the reverse side
+                if (Math.abs(cross) < 1e-4) continue;
+              } else if (cross <= 0) {
+                continue;
+              }
 
               const faceUv = uvs[fd.side];
               const texIdx = cube.faceUvs?.[fd.side]?.textureIndex ?? 0;
@@ -1196,7 +1210,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
               const faceScaleX = faceImg ? faceImg.width / uvW : 1;
               const faceScaleY = faceImg ? faceImg.height / uvH : 1;
 
-              const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - 0.1;
+              const flatBias = isFlat ? (cross > 0 ? -0.02 : 0.02) : 0;
+              const avgDepth = (p0.depth + p1.depth + p2.depth + p3.depth) / 4 - 0.1 + flatBias;
               const fill =
                 fd.side === 'top'
                   ? layer.color
