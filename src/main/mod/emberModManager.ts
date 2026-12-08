@@ -169,11 +169,77 @@ function hasSatisfiedDependency(modsDir: string, dep: EmberModDependencyEntry, m
   return { present: false, verified: false, fileName: null };
 }
 
+export function cleanupLegacyEmberModJars(
+  profile: Profile,
+  onLog?: (msg: string) => void
+): string[] {
+  const modsDir = path.join(profile.gameDirectory, 'mods');
+  const record = loadManagedRecord(profile);
+  const removed: string[] = [];
+
+  if (fs.existsSync(modsDir)) {
+    const candidates = new Set<string>();
+    for (const file of record.managedFiles) {
+      if (LEGACY_EMBER_JAR_PREFIXES.some((p) => file.toLowerCase().startsWith(p))) {
+        candidates.add(file);
+      }
+    }
+    for (const file of listModJars(modsDir)) {
+      const lower = file.toLowerCase();
+      if (
+        lower.startsWith('ember-client-mod-') ||
+        /^ember-client-\d+\.\d+\.\d+-mc.+\.jar$/i.test(file)
+      ) {
+        candidates.add(file);
+      }
+    }
+    for (const file of candidates) {
+      const fullPath = path.join(modsDir, file);
+      if (fs.existsSync(fullPath)) {
+        try {
+          fs.unlinkSync(fullPath);
+          removed.push(file);
+          onLog?.(`Removed old bundled Ember mod JAR: ${file}`);
+        } catch {
+          // ignore if locked
+        }
+      }
+    }
+  }
+
+  if (removed.length > 0 || record.managedFiles.some((f) => LEGACY_EMBER_JAR_PREFIXES.some((p) => f.toLowerCase().startsWith(p)))) {
+    const remaining = record.managedFiles.filter(
+      (f) => !LEGACY_EMBER_JAR_PREFIXES.some((p) => f.toLowerCase().startsWith(p))
+    );
+    saveManagedRecord(profile, {
+      ...record,
+      managedFiles: remaining,
+      lastSyncedAt: new Date().toISOString(),
+    });
+  }
+
+  return removed;
+}
+
 export function getProfileEmberModStatus(profile: Profile): EmberModProfileStatus {
   const supportedTargets = getSupportedEmberModMatrix();
   const record = loadManagedRecord(profile);
   const managedSet = new Set(record.managedFiles);
   const modsDir = path.join(profile.gameDirectory, 'mods');
+
+  if (supportedTargets.length === 0) {
+    return {
+      profileId: profile.id,
+      state: 'disabled',
+      compatible: false,
+      emberModEnabled: false,
+      message: 'No bundled in-game Fabric mod is configured.',
+      matchedEntry: null,
+      installedModFile: null,
+      managedFiles: record.managedFiles,
+      supportedTargets,
+    };
+  }
 
   if (!profile.emberModEnabled) {
     return {
@@ -440,6 +506,16 @@ export async function ensureEmberModForProfile(
   const forceRepair = Boolean(options?.forceRepair);
 
   const initialStatus = getProfileEmberModStatus(profile);
+
+  if (initialStatus.supportedTargets.length === 0) {
+    const removed = cleanupLegacyEmberModJars(profile, onLog);
+    return {
+      installed: false,
+      skipped: true,
+      updatedFiles: removed,
+      status: initialStatus,
+    };
+  }
 
   if (!profile.emberModEnabled) {
     return {

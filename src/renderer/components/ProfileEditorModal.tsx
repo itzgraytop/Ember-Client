@@ -49,7 +49,7 @@ export const ProfileEditorModal: React.FC<ProfileEditorModalProps> = ({
   const [shareServersDat, setShareServersDat] = useState(
     existing?.sharedSettings.shareServersDat ?? false
   );
-  const [emberModEnabled, setEmberModEnabled] = useState(existing?.emberModEnabled ?? true);
+  const emberModEnabled = existing?.emberModEnabled ?? false;
   const [iconDataUrl, setIconDataUrl] = useState<string | null>(existing?.iconDataUrl ?? null);
   const [bannerDataUrl, setBannerDataUrl] = useState<string | null>(existing?.bannerDataUrl ?? null);
 
@@ -479,18 +479,6 @@ export const ProfileEditorModal: React.FC<ProfileEditorModalProps> = ({
                 Mark as Favorite
               </label>
             </div>
-
-            {loader === 'fabric' && (
-              <label className="row-between" style={{ fontSize: 12.5, cursor: 'pointer', paddingTop: 4, borderTop: '1px solid var(--border-color)' }}>
-                <span>Enable Ember Client in-game Fabric module (HUD, Zoom, Waypoints, Capes)</span>
-                <input
-                  type="checkbox"
-                  checked={emberModEnabled}
-                  onChange={(e) => setEmberModEnabled(e.target.checked)}
-                  style={{ accentColor: 'var(--accent)' }}
-                />
-              </label>
-            )}
           </div>
 
           <div className="row" style={{ justifyContent: 'flex-end' }}>

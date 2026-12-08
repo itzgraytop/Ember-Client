@@ -251,15 +251,12 @@ export async function launchProfile(
   try {
     ensureProfileDirectories(profile.gameDirectory);
 
-    // 0. Ensure Ember Client mod & dependencies are verified before launching (never launch silently if required mod is missing or incompatible)
-    if (profile.emberModEnabled) {
-      emitProgress('metadata', 'Preparing Ember Client...', 3);
-      await ensureEmberModForProfile(profile, {
-        onStatus: (msg) => emitProgress('metadata', msg, 4),
-        onLog: (msg) => emitLog('launcher', msg),
-        signal: controller.signal,
-      });
-    }
+    // 0. Sync/clean bundled Ember mod JARs (if a manifest is present, verify & install; otherwise clean up old bundled JARs)
+    await ensureEmberModForProfile(profile, {
+      onStatus: (msg) => emitProgress('metadata', msg, 4),
+      onLog: (msg) => emitLog('launcher', msg),
+      signal: controller.signal,
+    });
 
     emitProgress('auth', 'Verifying Microsoft account and Minecraft: Java Edition ownership...', 6);
 

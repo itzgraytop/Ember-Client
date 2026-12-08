@@ -305,9 +305,7 @@ function registerIpcHandlers(): void {
   // ---------- System & Branding ----------
   ipcMain.handle('system:info', (e): SystemInfo => {
     const appMode = modeByWebContentsId.get(e.sender.id) ?? 'client';
-    const emberJarExists =
-      fs.existsSync(path.resolve(process.cwd(), 'ember-mod/build/libs/ember-client-mod-0.1.0.jar')) ||
-      fs.existsSync(path.resolve(process.resourcesPath ?? '', 'ember-mod/ember-client-mod-0.1.0.jar'));
+    const emberJarExists = getSupportedEmberModMatrix().length > 0;
     return {
       appMode,
       platform: process.platform,
