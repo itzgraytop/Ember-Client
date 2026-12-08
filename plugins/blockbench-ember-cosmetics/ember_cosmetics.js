@@ -10,7 +10,7 @@
  */
 (function () {
   const PLUGIN_ID = 'ember_cosmetics';
-  const PLUGIN_VERSION = '1.0.1';
+  const PLUGIN_VERSION = '1.1.0';
   const SCHEMA_VERSION = 1;
   const BRIDGE_BASE_URL = 'http://127.0.0.1:47821';
   const STORAGE_KEY_TOKEN = 'ember_cosmetics_bridge_token';
@@ -83,53 +83,212 @@
     return 'body';
   }
 
+  function getFormatMeta() {
+    const id = typeof Format !== 'undefined' && Format ? String(Format.id || 'free') : 'free';
+    const labels = {
+      free: 'Generic Model',
+      modded_entity: 'Modded Entity',
+      java_block: 'Java Block/Item',
+      bedrock: 'Bedrock Entity',
+      bedrock_old: 'Bedrock Entity (Legacy)',
+      optifine_entity: 'OptiFine Entity',
+    };
+    const label = labels[id] || (typeof Format !== 'undefined' && Format && Format.name ? String(Format.name) : id);
+    const perTextureUv = Boolean(typeof Format !== 'undefined' && Format && Format.per_texture_uv_size) || id === 'free';
+    return { id, label, perTextureUv };
+  }
+
+  function getProjectUvDimensions(perTextureUv) {
+    const textures = Array.isArray(Texture.all) ? Texture.all : [];
+    const primaryTex = textures[0] || null;
+    const texUvW = primaryTex ? Number(primaryTex.uv_width || primaryTex.width || 0) : 0;
+    const texUvH = primaryTex ? Number(primaryTex.uv_height || primaryTex.height || 0) : 0;
+    const projW = Number(Project.texture_width) || 0;
+    const projH = Number(Project.texture_height) || 0;
+
+    if (perTextureUv && texUvW > 0 && texUvH > 0) {
+      return { texW: Math.round(texUvW), texH: Math.round(texUvH) };
+    }
+    return {
+      texW: Math.round(projW || texUvW || 64),
+      texH: Math.round(projH || texUvH || 64),
+    };
+  }
+
+  function isMeshNode(node) {
+    if (!node) return false;
+    if (typeof Mesh !== 'undefined' && node instanceof Mesh) return true;
+    return node.type === 'mesh' || (node.vertices && typeof node.vertices === 'object' && !Array.isArray(node.from));
+  }
+
+  function isCubeNode(node) {
+    if (!node) return false;
+    if (typeof Cube !== 'undefined' && node instanceof Cube) return true;
+    return node.type === 'cube' || (Array.isArray(node.from) && Array.isArray(node.to));
+  }
+
+  function isGroupNode(node) {
+    if (!node) return false;
+    if (typeof Group !== 'undefined' && node instanceof Group) return true;
+    return node.type === 'group' || Array.isArray(node.children);
+  }
+
+  function meshToProxyCube(mesh) {
+    if (!mesh || mesh.export === false || !mesh.vertices || typeof mesh.vertices !== 'object') return null;
+    const verts = Object.values(mesh.vertices).filter((v) => Array.isArray(v) && v.length >= 3);
+    if (verts.length === 0) return null;
+
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const v of verts) {
+      const x = Number(v[0]) || 0;
+      const y = Number(v[1]) || 0;
+      const z = Number(v[2]) || 0;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+    }
+
+    const origin = Array.isArray(mesh.origin) ? mesh.origin.map((n) => Number(n) || 0) : [0, 0, 0];
+    const rotation = Array.isArray(mesh.rotation) ? mesh.rotation.map((n) => Number(n) || 0) : [0, 0, 0];
+
+    const minThick = 0.1;
+    if (maxX - minX < minThick) { const m = (minX + maxX) / 2; minX = m - minThick / 2; maxX = m + minThick / 2; }
+    if (maxY - minY < minThick) { const m = (minY + maxY) / 2; minY = m - minThick / 2; maxY = m + minThick / 2; }
+    if (maxZ - minZ < minThick) { const m = (minZ + maxZ) / 2; minZ = m - minThick / 2; maxZ = m + minThick / 2; }
+
+    let minU = Infinity, minV = Infinity, maxU = -Infinity, maxV = -Infinity;
+    if (mesh.faces && typeof mesh.faces === 'object') {
+      for (const face of Object.values(mesh.faces)) {
+        const uvMap = face && face.uv;
+        if (!uvMap || typeof uvMap !== 'object' || Array.isArray(uvMap)) continue;
+        for (const pair of Object.values(uvMap)) {
+          if (!Array.isArray(pair) || pair.length < 2) continue;
+          const u = Number(pair[0]), v = Number(pair[1]);
+          if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+          if (u < minU) minU = u;
+          if (v < minV) minV = v;
+          if (u > maxU) maxU = u;
+          if (v > maxV) maxV = v;
+        }
+      }
+    }
+
+    const hasUv = Number.isFinite(minU) && Number.isFinite(minV) && Number.isFinite(maxU) && Number.isFinite(maxV);
+    const uvRect = hasUv ? [Number(minU.toFixed(3)), Number(minV.toFixed(3)), Number(maxU.toFixed(3)), Number(maxV.toFixed(3))] : null;
+
+    return {
+      name: mesh.name || 'mesh',
+      from: [origin[0] + minX, origin[1] + minY, origin[2] + minZ],
+      to: [origin[0] + maxX, origin[1] + maxY, origin[2] + maxZ],
+      origin,
+      rotation,
+      inflate: 0,
+      box_uv: false,
+      mirror_uv: false,
+      uv_offset: hasUv ? [Math.max(0, Math.round(minU)), Math.max(0, Math.round(minV))] : [0, 0],
+      faces: uvRect
+        ? {
+            north: { uv: uvRect },
+            south: { uv: uvRect },
+            east: { uv: uvRect },
+            west: { uv: uvRect },
+            up: { uv: uvRect },
+            down: { uv: uvRect },
+          }
+        : undefined,
+      export: true,
+    };
+  }
+
+  function extractCubeFaceUvs(cube) {
+    if (!cube || !cube.faces || typeof cube.faces !== 'object') return null;
+    const dirs = ['north', 'south', 'east', 'west', 'up', 'down'];
+    const out = {};
+    let count = 0;
+    for (const dir of dirs) {
+      const f = cube.faces[dir];
+      if (!f || !Array.isArray(f.uv) || f.uv.length < 4) continue;
+      const u0 = Number(f.uv[0]), v0 = Number(f.uv[1]), u1 = Number(f.uv[2]), v1 = Number(f.uv[3]);
+      if (Number.isFinite(u0) && Number.isFinite(v0) && Number.isFinite(u1) && Number.isFinite(v1)) {
+        out[dir] = [Number(u0.toFixed(3)), Number(v0.toFixed(3)), Number(u1.toFixed(3)), Number(v1.toFixed(3))];
+        count++;
+      }
+    }
+    return count > 0 ? out : null;
+  }
+
   /**
-   * Validates the active Blockbench project against Ember Client's real Java EntityModel
-   * renderer requirements.
+   * Validates the active Blockbench project (Generic Model, Modded Entity, Java Block/Item, etc.)
+   * against Ember Client's 3D cosmetic renderer requirements.
    */
   function validateProjectForEmber() {
     const errors = [];
     const warnings = [];
+    const formatMeta = getFormatMeta();
 
     if (typeof Project === 'undefined' || !Project) {
       errors.push('No Blockbench project is open.');
-      return { valid: false, errors, warnings, cubeCount: 0, boneCount: 0, texW: 64, texH: 64 };
+      return {
+        valid: false,
+        errors,
+        warnings,
+        cubeCount: 0,
+        meshCount: 0,
+        boneCount: 0,
+        texW: 64,
+        texH: 64,
+        formatId: formatMeta.id,
+        formatLabel: formatMeta.label,
+      };
     }
 
     const cubes = Array.isArray(Cube.all) ? Cube.all.filter((c) => c.export !== false) : [];
+    const meshes =
+      typeof Mesh !== 'undefined' && Array.isArray(Mesh.all)
+        ? Mesh.all.filter((m) => m.export !== false)
+        : [];
     const groups = Array.isArray(Group.all) ? Group.all.filter((g) => g.export !== false) : [];
     const textures = Array.isArray(Texture.all) ? Texture.all : [];
+    const totalElements = cubes.length + meshes.length;
 
-    if (cubes.length === 0) {
-      errors.push('Project has 0 exportable cubes. Add at least one cube before exporting to Ember Client.');
-    } else if (cubes.length > 300) {
-      warnings.push(`Project has ${cubes.length} cubes (recommended <= 300 for smooth 3D preview & performance).`);
+    if (totalElements === 0) {
+      errors.push(
+        'Project has 0 exportable cubes or meshes. Add at least one cube or mesh before exporting to Ember Client.'
+      );
+    } else if (totalElements > 300) {
+      warnings.push(
+        `Project has ${totalElements} elements (recommended <= 300 for smooth 3D preview & performance).`
+      );
     }
 
-    const texW = Number(Project.texture_width) || 64;
-    const texH = Number(Project.texture_height) || 64;
+    if (meshes.length > 0) {
+      warnings.push(
+        `Project includes ${meshes.length} Generic Model mesh(es). Meshes will be converted to cuboid bounds for Java Edition rendering.`
+      );
+    }
+
+    const { texW, texH } = getProjectUvDimensions(formatMeta.perTextureUv);
     if (texW < 1 || texH < 1 || texW > 2048 || texH > 2048) {
-      errors.push(`Invalid project UV texture dimensions (${texW}x${texH}). Must be between 1 and 2048.`);
+      errors.push(`Invalid UV texture dimensions (${texW}x${texH}). Must be between 1 and 2048.`);
     }
 
     if (textures.length === 0) {
-      warnings.push('No texture found in project. Model will import with a warning and render untextured until a PNG is added.');
+      warnings.push(
+        'No texture found in project. Model will import with a warning and render untextured until a PNG is added.'
+      );
     } else if (textures.length > 1) {
       warnings.push(
         `Project has ${textures.length} textures. Ember Client renders 1 primary UV texture per cosmetic — "${textures[0].name}" will be exported.`
       );
     }
 
-    if (Project.box_uv === false) {
+    if (formatMeta.id.includes('bedrock')) {
       warnings.push(
-        'Project uses Per-Face UV mode. Minecraft Java EntityModel (.java) uses Box UV coordinates; switch to Box UV if UVs look misaligned.'
-      );
-    }
-
-    const formatId = typeof Format !== 'undefined' && Format ? String(Format.id || '') : '';
-    if (formatId.includes('bedrock')) {
-      warnings.push(
-        `Project format is "${formatId}". Ember Client exports Java EntityModel (.java) geometry — Bedrock-only bones/animations will not be imported.`
+        `Project format is "${formatMeta.label}". Ember Client converts geometry to Java EntityModel (.java) — Bedrock-only animations will not be imported.`
       );
     }
 
@@ -143,21 +302,26 @@
       valid: errors.length === 0,
       errors,
       warnings,
-      cubeCount: cubes.length,
+      cubeCount: totalElements,
+      meshCount: meshes.length,
       boneCount: Math.max(1, groups.length),
       texW,
       texH,
+      formatId: formatMeta.id,
+      formatLabel: formatMeta.label,
     };
   }
 
   /**
    * Generates a clean Fabric/Yarn Minecraft Java EntityModel (.java) file directly from
-   * Blockbench's Outliner tree (Group pivots/rotations + Cube origin/size/uv/inflate/mirror),
-   * matching Ember Client's javaModelParser.ts coordinate system.
+   * Blockbench's Outliner tree (supports Generic Model cubes + meshes + per-face UV,
+   * Modded Entity, Java Block/Item, and Bedrock formats).
    */
-  function generateEmberJavaModel(className, texW, texH) {
+  function generateEmberJavaModel(className, texW, texH, formatMeta) {
     const lines = [];
     const usedVars = new Set(['modelData', 'modelPartData', 'root']);
+    const shiftX = formatMeta && formatMeta.id === 'java_block' ? -8 : 0;
+    const shiftZ = formatMeta && formatMeta.id === 'java_block' ? -8 : 0;
 
     function uniqueVar(raw, fallback) {
       let base = sanitizeJavaIdentifier(raw, fallback);
@@ -175,8 +339,18 @@
       const segs = ['ModelPartBuilder.create()'];
       for (const cube of cubes) {
         if (cube.export === false) continue;
-        const from = cube.from || [0, 0, 0];
-        const to = cube.to || [0, 0, 0];
+        const rawFrom = cube.from || [0, 0, 0];
+        const rawTo = cube.to || [0, 0, 0];
+        const from = [
+          Math.min(rawFrom[0], rawTo[0]) + shiftX,
+          Math.min(rawFrom[1], rawTo[1]),
+          Math.min(rawFrom[2], rawTo[2]) + shiftZ,
+        ];
+        const to = [
+          Math.max(rawFrom[0], rawTo[0]) + shiftX,
+          Math.max(rawFrom[1], rawTo[1]),
+          Math.max(rawFrom[2], rawTo[2]) + shiftZ,
+        ];
         const sx = Math.abs(to[0] - from[0]);
         const sy = Math.abs(to[1] - from[1]);
         const sz = Math.abs(to[2] - from[2]);
@@ -187,18 +361,61 @@
         const oy = -(to[1] - parentOrigin[1]);
         const oz = from[2] - parentOrigin[2];
 
-        const u = Array.isArray(cube.uv_offset) ? Number(cube.uv_offset[0]) || 0 : 0;
-        const v = Array.isArray(cube.uv_offset) ? Number(cube.uv_offset[1]) || 0 : 0;
+        const useBoxUv = typeof cube.box_uv === 'boolean' ? cube.box_uv : Project.box_uv !== false;
+        const faceUvs = !useBoxUv ? extractCubeFaceUvs(cube) : null;
+        let u = Array.isArray(cube.uv_offset) ? Number(cube.uv_offset[0]) || 0 : 0;
+        let v = Array.isArray(cube.uv_offset) ? Number(cube.uv_offset[1]) || 0 : 0;
+        if (!useBoxUv && faceUvs) {
+          const pref = faceUvs.north || faceUvs.south || faceUvs.east || faceUvs.west || faceUvs.up || faceUvs.down;
+          if (pref) {
+            u = Math.max(0, Math.round(Math.min(pref[0], pref[2])));
+            v = Math.max(0, Math.round(Math.min(pref[1], pref[3])));
+          }
+        }
         const inflate = Number(cube.inflate) || 0;
         const mirrored = Boolean(cube.mirror_uv);
 
         let chain = `.uv(${Math.round(u)}, ${Math.round(v)})`;
         if (mirrored) chain += '.mirrored()';
+        if (faceUvs) {
+          const keyMap = [
+            ['north', 'n'],
+            ['south', 's'],
+            ['east', 'e'],
+            ['west', 'w'],
+            ['up', 'u'],
+            ['down', 'd'],
+          ];
+          const parts = [];
+          for (const [dir, shortKey] of keyMap) {
+            const rect = faceUvs[dir];
+            if (rect) parts.push(`${shortKey}=${rect[0]}:${rect[1]}:${rect[2]}:${rect[3]}`);
+          }
+          if (parts.length > 0) {
+            chain += `/*@ember_fuv ${parts.join(' ')}*/`;
+          }
+        }
         chain += `.cuboid(${fmtFloat(ox)}, ${fmtFloat(oy)}, ${fmtFloat(oz)}, ${fmtFloat(sx)}, ${fmtFloat(sy)}, ${fmtFloat(sz)}, new Dilation(${fmtFloat(inflate)}))`;
         if (mirrored) chain += '.mirrored(false)';
         segs.push(chain);
       }
       return segs.join('');
+    }
+
+    function collectElement(node, plainList, rotatedList) {
+      let target = null;
+      if (isCubeNode(node)) {
+        target = node;
+      } else if (isMeshNode(node)) {
+        target = meshToProxyCube(node);
+      }
+      if (!target) return;
+      const r = Array.isArray(target.rotation) ? target.rotation : [0, 0, 0];
+      if (Math.abs(r[0]) > 1e-4 || Math.abs(r[1]) > 1e-4 || Math.abs(r[2]) > 1e-4) {
+        rotatedList.push(target);
+      } else {
+        plainList.push(target);
+      }
     }
 
     function emitNodeTree(nodes, parentVar, parentOrigin) {
@@ -208,15 +425,10 @@
 
       for (const node of nodes || []) {
         if (!node || node.export === false) continue;
-        if (typeof Group !== 'undefined' && node instanceof Group) {
+        if (isGroupNode(node)) {
           childGroups.push(node);
-        } else if (typeof Cube !== 'undefined' && node instanceof Cube) {
-          const r = Array.isArray(node.rotation) ? node.rotation : [0, 0, 0];
-          if (Math.abs(r[0]) > 1e-4 || Math.abs(r[1]) > 1e-4 || Math.abs(r[2]) > 1e-4) {
-            rootRotatedCubes.push(node);
-          } else {
-            rootPlainCubes.push(node);
-          }
+        } else {
+          collectElement(node, rootPlainCubes, rootRotatedCubes);
         }
       }
 
@@ -232,7 +444,8 @@
       // Coordinate transform Blockbench (+X, +Y up, +Z back) -> Minecraft ModelPart (+X, +Y down, +Z back):
       // S = diag(1, -1, 1) => rx_mc = -rx_bb, ry_mc = +ry_bb, rz_mc = -rz_bb (Euler order ZYX preserved).
       for (const cube of rootRotatedCubes) {
-        const cOrigin = Array.isArray(cube.origin) ? cube.origin : [0, 0, 0];
+        const rawOrigin = Array.isArray(cube.origin) ? cube.origin : [0, 0, 0];
+        const cOrigin = [rawOrigin[0] + shiftX, rawOrigin[1], rawOrigin[2] + shiftZ];
         const cRot = Array.isArray(cube.rotation) ? cube.rotation : [0, 0, 0];
         const varName = uniqueVar(cube.name || 'cube_r', 'cube_r');
         const px = cOrigin[0] - parentOrigin[0];
@@ -251,7 +464,8 @@
 
     function emitGroupClean(group, parentVar, parentOrigin) {
       if (group.export === false) return;
-      const gOrigin = Array.isArray(group.origin) ? group.origin : [0, 0, 0];
+      const rawOrigin = Array.isArray(group.origin) ? group.origin : [0, 0, 0];
+      const gOrigin = [rawOrigin[0] + shiftX, rawOrigin[1], rawOrigin[2] + shiftZ];
       const gRot = Array.isArray(group.rotation) ? group.rotation : [0, 0, 0];
 
       const varName = uniqueVar(group.name, 'bone');
@@ -271,15 +485,10 @@
       const childGroups = [];
       for (const child of group.children || []) {
         if (!child || child.export === false) continue;
-        if (typeof Group !== 'undefined' && child instanceof Group) {
+        if (isGroupNode(child)) {
           childGroups.push(child);
-        } else if (typeof Cube !== 'undefined' && child instanceof Cube) {
-          const r = Array.isArray(child.rotation) ? child.rotation : [0, 0, 0];
-          if (Math.abs(r[0]) > 1e-4 || Math.abs(r[1]) > 1e-4 || Math.abs(r[2]) > 1e-4) {
-            rotatedCubes.push(child);
-          } else {
-            plainCubes.push(child);
-          }
+        } else {
+          collectElement(child, plainCubes, rotatedCubes);
         }
       }
 
@@ -294,7 +503,8 @@
       );
 
       for (const cube of rotatedCubes) {
-        const cOrigin = Array.isArray(cube.origin) ? cube.origin : gOrigin;
+        const rawCOrigin = Array.isArray(cube.origin) ? cube.origin : rawOrigin;
+        const cOrigin = [rawCOrigin[0] + shiftX, rawCOrigin[1], rawCOrigin[2] + shiftZ];
         const cRot = Array.isArray(cube.rotation) ? cube.rotation : [0, 0, 0];
         const rVar = uniqueVar(`${varName}_r`, 'cube_r');
         const cpx = cOrigin[0] - gOrigin[0];
@@ -315,7 +525,7 @@
     emitNodeTree(roots, 'modelPartData', [0, 0, 0]);
 
     return [
-      `// Exported by Ember Client Cosmetics Blockbench Plugin v${PLUGIN_VERSION}`,
+      `// Exported by Ember Client Cosmetics Blockbench Plugin v${PLUGIN_VERSION} (${formatMeta ? formatMeta.label : 'Generic Model'})`,
       `public class ${className} {`,
       `    public static TexturedModelData getTexturedModelData() {`,
       `        ModelData modelData = new ModelData();`,
@@ -366,10 +576,11 @@
     const cosmeticName = String(options.name || Project.name || 'Ember Cosmetic').trim();
     const cosmeticType = String(options.cosmeticType || 'wings');
     const anchor = String(options.anchor || defaultAnchorForType(cosmeticType));
+    const formatMeta = getFormatMeta();
     const className = toPascalCase(cosmeticName, 'EmberCosmeticModel');
     const slug = toSlug(cosmeticName, 'ember-cosmetic');
     const javaFileName = `${className}.java`;
-    const javaSource = generateEmberJavaModel(className, validation.texW, validation.texH);
+    const javaSource = generateEmberJavaModel(className, validation.texW, validation.texH, formatMeta);
 
     const zip = new JSZip();
     zip.file(javaFileName, javaSource);
@@ -414,6 +625,8 @@
       cosmeticType,
       supportedEdition: 'java',
       formatVersion: '1.0',
+      sourceFormat: formatMeta.id,
+      sourceFormatLabel: formatMeta.label,
       modelFile: javaFileName,
       textureFile,
       thumbnailFile,
@@ -496,8 +709,9 @@
     const res = validateProjectForEmber();
     const lines = [
       `Status: ${res.valid ? (res.warnings.length ? 'Compatible with Warnings' : 'Compatible') : 'Incompatible'}`,
-      `Target Edition: Minecraft Java Edition (Java EntityModel .java + PNG)`,
-      `Geometry: ${res.boneCount} bone(s), ${res.cubeCount} cube(s), UV ${res.texW}x${res.texH}`,
+      `Project Format: ${res.formatLabel} (${res.formatId})`,
+      `Target Edition: Minecraft Java Edition (.java + PNG)`,
+      `Geometry: ${res.boneCount} bone(s), ${res.cubeCount} element(s)${res.meshCount ? ` (${res.meshCount} mesh)` : ''}, UV ${res.texW}x${res.texH}`,
       '',
     ];
     if (res.errors.length > 0) {
@@ -664,7 +878,7 @@
     title: 'Ember Client Cosmetics',
     author: 'Ember Client',
     description:
-      'Validate, export (.embercosmetic.zip), and send Java EntityModel cosmetics directly to Ember Client Owner Studio.',
+      'Validate, export (.embercosmetic.zip), and send Generic Model & Modded Entity cosmetics directly to Ember Client Owner Studio.',
     icon: 'local_fire_department',
     variant: 'both',
     version: PLUGIN_VERSION,

@@ -2,6 +2,8 @@
 
 This Blockbench plugin connects Blockbench Desktop (and Blockbench Web) to **Ember Client → Owner Studio → Blockbench Models**.
 
+Supports **Generic Models (`free`)**, **Modded Entity (`modded_entity`)**, **Java Block/Item (`java_block`)**, and **Bedrock** projects (cubes, groups, per-face UVs, and Generic Model meshes).
+
 ## Install in Blockbench
 
 1. Open **Blockbench**.

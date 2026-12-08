@@ -319,40 +319,46 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
       return;
     }
 
-    // Check for unsupported raw files dropped directly
-    const badFile = files.find(
-      (f) => f.name.toLowerCase().endsWith('.bbmodel') || f.name.toLowerCase().endsWith('.geo.json')
+    // Check for unsupported Bedrock .geo.json dropped directly
+    const geoFile = files.find((f) => f.name.toLowerCase().endsWith('.geo.json'));
+    const bbmodelFile = files.find(
+      (f) =>
+        f.name.toLowerCase().endsWith('.bbmodel') ||
+        (f.name.toLowerCase().endsWith('.json') && !f.name.toLowerCase().endsWith('.geo.json'))
     );
     const javaFile = files.find((f) => f.name.toLowerCase().endsWith('.java'));
     const pngFile = files.find((f) => f.name.toLowerCase().endsWith('.png'));
 
-    if (badFile && !javaFile) {
-      const lower = badFile.name.toLowerCase();
+    if (geoFile && !javaFile && !bbmodelFile) {
       setImportFeedback({
         kind: 'error',
-        text: lower.endsWith('.bbmodel')
-          ? `"${badFile.name}" is a raw Blockbench project file. Open it in Blockbench and use "Ember Client → Export Ember Cosmetic" (or "Send Cosmetic to Ember") to export a validated .embercosmetic.zip package.`
-          : `"${badFile.name}" is a Bedrock .geo.json model, which is not supported by Ember Client. Export a Java EntityModel (.java) + PNG texture instead.`,
+        text: `"${geoFile.name}" is a Bedrock .geo.json model, which is not supported directly. Drop your Blockbench .bbmodel project or use the Ember Blockbench plugin.`,
       });
       return;
     }
 
-    if (javaFile || pngFile) {
-      setImportingLabel(`Importing ${javaFile?.name || pngFile?.name}...`);
+    if (bbmodelFile || javaFile || pngFile) {
+      setImportingLabel(`Importing ${bbmodelFile?.name || javaFile?.name || pngFile?.name}...`);
       try {
+        const bbmodelContent = bbmodelFile ? await fileToText(bbmodelFile) : null;
         const javaContent = javaFile ? await fileToText(javaFile) : null;
         const textureDataUrl = pngFile ? await fileToDataUrl(pngFile) : null;
         const imported = await window.ember.models.importManualFiles({
-          cosmeticType: javaFile ? 'wings' : 'cape',
+          cosmeticType: javaFile || bbmodelFile ? 'wings' : 'cape',
           javaFileName: javaFile?.name ?? null,
           javaContent,
           textureFileName: pngFile?.name ?? null,
           textureDataUrl,
+          bbmodelFileName: bbmodelFile?.name ?? null,
+          bbmodelContent,
         });
         await refreshAll(imported.id);
         setImportFeedback({
           kind: imported.compatibility === 'incompatible' ? 'warning' : 'success',
-          text: `Imported "${imported.name}" (${imported.compatibility}) into Blockbench Models.`,
+          text:
+            imported.compatibility === 'incompatible'
+              ? `Imported "${imported.name}", but it has compatibility errors. Review the inspector panel.`
+              : `Imported "${imported.name}" (${imported.formatVersion}) into Blockbench Models (unpublished).`,
         });
       } catch (err) {
         setImportFeedback({ kind: 'error', text: cleanErr(err) });
@@ -364,15 +370,17 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
 
     setImportFeedback({
       kind: 'error',
-      text: `Unsupported file "${files[0].name}". Drop an .embercosmetic.zip package, or a .java model + .png texture.`,
+      text: `Unsupported file "${files[0].name}". Drop a Blockbench .bbmodel (Generic Model or Modded Entity), .embercosmetic.zip package, .json model, or .java + .png files.`,
     });
   };
 
   const handleManualImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setManualErr(null);
-    if (!manualJavaFile && !manualTexFile) {
-      setManualErr('Select at least a Blockbench .java model file or a 2:1 cape .png texture.');
+    if (!manualJavaFile && !manualTexFile && !manualBbFile) {
+      setManualErr(
+        'Select a Blockbench .bbmodel / .json model, a .java EntityModel, or a 2:1 cape .png texture.'
+      );
       return;
     }
     setImportingLabel('Validating and importing files...');
@@ -510,7 +518,7 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
               setShowManualModal(true);
             }}
           >
-            <Code2 size={15} /> Import .java + .png
+            <Code2 size={15} /> Import .bbmodel / .java
           </button>
           <button
             type="button"
@@ -518,7 +526,7 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
             disabled={Boolean(importingLabel)}
             onClick={() => void handlePickPackage()}
           >
-            <Upload size={15} /> Import Package
+            <Upload size={15} /> Import Model / Package
           </button>
         </div>
       </div>
@@ -607,8 +615,8 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
         >
           <FileArchive size={18} color="var(--accent-hover)" />
           <strong>
-            Drop your .embercosmetic.zip package (or .java + .png files) anywhere to import into the
-            Model Library
+            Drop a Blockbench .bbmodel (Generic Model or Modded Entity), .embercosmetic.zip package,
+            or .java + .png files anywhere to import
           </strong>
         </div>
       )}
@@ -738,8 +746,9 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
           </div>
           <h2 style={{ margin: 0, fontSize: 17 }}>No Blockbench Models Imported Yet</h2>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', maxWidth: 480 }}>
-            Build a cosmetic in Blockbench and send it directly with the Ember Client plugin, drop an{' '}
-            <code>.embercosmetic.zip</code> package here, or import a <code>.java</code> model and{' '}
+            Build a <strong>Generic Model</strong> or <strong>Modded Entity</strong> in Blockbench
+            and send it with the Ember Client plugin, drop a <code>.bbmodel</code> or{' '}
+            <code>.embercosmetic.zip</code> here, or import a <code>.java</code> model and{' '}
             <code>.png</code> texture.
           </p>
           <div className="row" style={{ gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -748,14 +757,14 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
               className="btn btn-primary"
               onClick={() => void handlePickPackage()}
             >
-              <Upload size={14} /> Import .embercosmetic.zip
+              <Upload size={14} /> Import .bbmodel / Package
             </button>
             <button
               type="button"
               className="btn"
               onClick={() => setShowManualModal(true)}
             >
-              <Code2 size={14} /> Import .java + .png
+              <Code2 size={14} /> Import Files
             </button>
             <button
               type="button"
@@ -1485,18 +1494,22 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
               </button>
             </div>
 
-            {/* Optional .bbmodel Editable Source */}
+            {/* Blockbench .bbmodel / .json Project Picker */}
             <div className="card-elevated row-between" style={{ gap: 10 }}>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>Editable Source (.bbmodel, Optional)</div>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>
+                  Blockbench Model (.bbmodel / .json)
+                </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  {manualBbFile ? manualBbFile.name : 'Stored locally so you can re-open it in Blockbench'}
+                  {manualBbFile
+                    ? manualBbFile.name
+                    : 'Generic Model, Modded Entity, or Java Block/Item (auto-extracts embedded texture)'}
                 </div>
               </div>
               <input
                 ref={manualBbRef}
                 type="file"
-                accept=".bbmodel"
+                accept=".bbmodel,.json"
                 style={{ display: 'none' }}
                 onChange={async (e) => {
                   const f = e.target.files?.[0];
@@ -1511,7 +1524,7 @@ export const BlockbenchModelsPage: React.FC<BlockbenchModelsPageProps> = ({
                 className="btn btn-sm"
                 onClick={() => manualBbRef.current?.click()}
               >
-                <Upload size={12} /> {manualBbFile ? 'Change' : 'Attach'}
+                <Upload size={12} /> {manualBbFile ? 'Change' : 'Pick .bbmodel'}
               </button>
             </div>
 

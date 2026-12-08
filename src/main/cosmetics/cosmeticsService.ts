@@ -22,6 +22,7 @@ import {
   mergeCosmeticCategories,
   mergeCosmeticRarities,
 } from '../../shared/defaults';
+import { convertBbmodelToJavaModel } from '../../shared/bbmodelConverter';
 import {
   appendLauncherLog,
   getAppPaths,
@@ -163,6 +164,7 @@ export function parseCosmeticZipFile(zipFilePath: string): ScannedCosmeticZip {
   const javaModels: CosmeticJavaModelFile[] = [];
   const textures: ScannedZipTextureEntry[] = [];
   const warnings: string[] = [];
+  const bbmodelEntries: Array<{ fileName: string; content: string }> = [];
 
   try {
     const zip = new AdmZip(zipFilePath);
@@ -180,6 +182,14 @@ export function parseCosmeticZipFile(zipFilePath: string): ScannedCosmeticZip {
         }
         const text = buf.toString('utf-8');
         javaModels.push(parseJavaModelMetadata(path.basename(entryPath), text));
+      } else if (lower.endsWith('.bbmodel')) {
+        const buf = entry.getData();
+        if (buf.length <= 5 * 1024 * 1024) {
+          bbmodelEntries.push({
+            fileName: path.basename(entryPath),
+            content: buf.toString('utf-8'),
+          });
+        }
       } else if (lower.endsWith('.png')) {
         const buf = entry.getData();
         if (buf.length > 2 * 1024 * 1024) {
@@ -202,12 +212,42 @@ export function parseCosmeticZipFile(zipFilePath: string): ScannedCosmeticZip {
         });
       }
     }
+
+    if (javaModels.length === 0 && bbmodelEntries.length > 0) {
+      for (const bb of bbmodelEntries) {
+        try {
+          const converted = convertBbmodelToJavaModel(bb.content, bb.fileName);
+          if (converted.cubeCount > 0) {
+            javaModels.push(parseJavaModelMetadata(converted.javaFileName, converted.javaSource));
+          }
+          if (textures.length === 0 && converted.textureDataUrl) {
+            const b64Idx = converted.textureDataUrl.indexOf(',');
+            const buf =
+              b64Idx >= 0 ? Buffer.from(converted.textureDataUrl.slice(b64Idx + 1), 'base64') : null;
+            if (buf && buf.length >= 24 && buf.subarray(0, 8).equals(PNG_MAGIC)) {
+              textures.push({
+                entryPath: converted.textureFileName || 'texture.png',
+                fileName: converted.textureFileName || 'texture.png',
+                width: buf.readUInt32BE(16),
+                height: buf.readUInt32BE(20),
+                byteSize: buf.length,
+                dataUrl: converted.textureDataUrl,
+              });
+            }
+          }
+        } catch (err) {
+          warnings.push(
+            `Could not convert ${bb.fileName}: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+    }
   } catch (err) {
     warnings.push(`Could not read zip archive: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   if (javaModels.length === 0 && textures.length === 0 && warnings.length === 0) {
-    warnings.push('No .java model files or .png textures found inside this .zip.');
+    warnings.push('No .java / .bbmodel model files or .png textures found inside this .zip.');
   }
 
   const suggestedName =

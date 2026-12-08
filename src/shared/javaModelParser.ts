@@ -4,12 +4,22 @@ export interface Vec3 {
   z: number;
 }
 
+export interface ParsedFaceUvRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type ParsedFaceSide = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+
 export interface ParsedJavaCube {
   origin: [number, number, number];
   size: [number, number, number];
   uv: [number, number];
   inflate: number;
   mirror: boolean;
+  faceUvs?: Partial<Record<ParsedFaceSide, ParsedFaceUvRect>>;
 }
 
 export interface ParsedJavaBone {
@@ -133,8 +143,26 @@ function splitJavaArgs(argText: string): string[] {
   let depth = 0;
   let current = '';
   let inString = false;
+  let inBlockComment = false;
   for (let i = 0; i < argText.length; i++) {
     const ch = argText[i];
+    const next = argText[i + 1];
+    if (!inString && !inBlockComment && ch === '/' && next === '*') {
+      inBlockComment = true;
+      current += '/*';
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        current += '*/';
+        i++;
+        continue;
+      }
+      current += ch;
+      continue;
+    }
     if (ch === '"' && argText[i - 1] !== '\\') {
       inString = !inString;
       current += ch;
@@ -158,8 +186,22 @@ function splitJavaArgs(argText: string): string[] {
 function findMatchingParen(src: string, openIdx: number): number {
   let depth = 0;
   let inString = false;
+  let inBlockComment = false;
   for (let i = openIdx; i < src.length; i++) {
     const ch = src[i];
+    const next = src[i + 1];
+    if (!inString && !inBlockComment && ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
     if (ch === '"' && src[i - 1] !== '\\') {
       inString = !inString;
       continue;
@@ -176,7 +218,72 @@ function findMatchingParen(src: string, openIdx: number): number {
 }
 
 function stripJavaComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  return src
+    .replace(/\/\*[\s\S]*?\*\//g, (block) => (block.startsWith('/*@ember_fuv') ? block : ''))
+    .replace(/\/\/[^\n]*/g, '');
+}
+
+function parseEmberFaceUvsComment(payload: string): Partial<Record<ParsedFaceSide, ParsedFaceUvRect>> | undefined {
+  const trimmed = payload.trim();
+  if (!trimmed) return undefined;
+
+  const result: Partial<Record<ParsedFaceSide, ParsedFaceUvRect>> = {};
+  let count = 0;
+
+  // Compact comma/quote-free format: "n=0:0:8:2 s=8:0:16:2 e=... w=... u=... d=..."
+  if (!trimmed.startsWith('{')) {
+    const shortToSide: Record<string, ParsedFaceSide> = {
+      n: 'front',
+      s: 'back',
+      w: 'left',
+      e: 'right',
+      u: 'top',
+      d: 'bottom',
+    };
+    const tokenRe = /\b([nsweud])=(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?):(-?\d+(?:\.\d+)?)/g;
+    let tm: RegExpExecArray | null;
+    while ((tm = tokenRe.exec(trimmed)) !== null) {
+      const side = shortToSide[tm[1]];
+      const u0 = Number(tm[2]);
+      const v0 = Number(tm[3]);
+      const u1 = Number(tm[4]);
+      const v1 = Number(tm[5]);
+      if (side && Number.isFinite(u0) && Number.isFinite(v0) && Number.isFinite(u1) && Number.isFinite(v1)) {
+        result[side] = { x: u0, y: v0, w: u1 - u0, h: v1 - v0 };
+        count++;
+      }
+    }
+    return count > 0 ? result : undefined;
+  }
+
+  // Fallback JSON format
+  try {
+    const raw = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!raw || typeof raw !== 'object') return undefined;
+    const mapping: Array<[string, ParsedFaceSide]> = [
+      ['north', 'front'],
+      ['south', 'back'],
+      ['west', 'left'],
+      ['east', 'right'],
+      ['up', 'top'],
+      ['down', 'bottom'],
+    ];
+    for (const [bbKey, side] of mapping) {
+      const arr = raw[bbKey];
+      if (!Array.isArray(arr) || arr.length < 4) continue;
+      const u0 = Number(arr[0]);
+      const v0 = Number(arr[1]);
+      const u1 = Number(arr[2]);
+      const v1 = Number(arr[3]);
+      if (Number.isFinite(u0) && Number.isFinite(v0) && Number.isFinite(u1) && Number.isFinite(v1)) {
+        result[side] = { x: u0, y: v0, w: u1 - u0, h: v1 - v0 };
+        count++;
+      }
+    }
+    return count > 0 ? result : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseBuilderCubes(expr: string): ParsedJavaCube[] {
@@ -184,11 +291,16 @@ function parseBuilderCubes(expr: string): ParsedJavaCube[] {
   let curU = 0;
   let curV = 0;
   let curMirror = false;
+  let pendingFaceUvs: Partial<Record<ParsedFaceSide, ParsedFaceUvRect>> | undefined;
 
-  const callRegex = /\.(uv|texOffs|mirrored|mirror|cuboid|addBox)\s*\(/g;
+  const callRegex = /\/\*@ember_fuv([\s\S]*?)\*\/|\.(uv|texOffs|mirrored|mirror|cuboid|addBox)\s*\(/g;
   let match: RegExpExecArray | null;
   while ((match = callRegex.exec(expr)) !== null) {
-    const fn = match[1];
+    if (match[1] !== undefined) {
+      pendingFaceUvs = parseEmberFaceUvsComment(match[1]);
+      continue;
+    }
+    const fn = match[2];
     const openIdx = match.index + match[0].length - 1;
     const closeIdx = findMatchingParen(expr, openIdx);
     if (closeIdx < 0) continue;
@@ -235,8 +347,10 @@ function parseBuilderCubes(expr: string): ParsedJavaCube[] {
             uv: [curU, curV],
             inflate,
             mirror,
+            faceUvs: pendingFaceUvs,
           });
         }
+        pendingFaceUvs = undefined;
       }
     }
     callRegex.lastIndex = closeIdx + 1;

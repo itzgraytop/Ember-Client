@@ -506,6 +506,8 @@ export type CosmeticEditionSupport = 'java' | 'unsupported';
 
 export type ModelFormatKind =
   | 'ember-package'
+  | 'bbmodel-generic'
+  | 'bbmodel-project'
   | 'java-entity-model'
   | 'cape-png'
   | 'unsupported';

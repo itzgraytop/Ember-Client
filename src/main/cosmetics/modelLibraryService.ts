@@ -21,6 +21,7 @@ import type {
   StoreCosmeticItem,
 } from '../../shared/types';
 import { DEFAULT_COSMETIC_MODEL_TRANSFORM } from '../../shared/defaults';
+import { convertBbmodelToJavaModel, getBlockbenchFormatLabel } from '../../shared/bbmodelConverter';
 import { parseJavaModelGeometry } from '../../shared/javaModelParser';
 import { appendLauncherLog, getAppPaths, readJsonFile, writeJsonAtomic } from '../storage';
 import { validateCapePngBuffer } from '../capes/capeService';
@@ -81,6 +82,8 @@ interface EmberPackageManifest {
   cosmeticType?: string;
   supportedEdition?: string;
   formatVersion?: string;
+  sourceFormat?: string;
+  sourceFormatLabel?: string;
   modelFile?: string;
   textureFile?: string;
   thumbnailFile?: string;
@@ -243,6 +246,8 @@ function evaluateCompatibility(params: {
   textureHeight?: number;
   hasGeoJson?: boolean;
   hasBbmodelOnly?: boolean;
+  bbmodelFormatId?: string | null;
+  bbmodelFormatLabel?: string | null;
   extraIssues?: ModelValidationIssue[];
 }): {
   supportedEdition: CosmeticEditionSupport;
@@ -275,16 +280,16 @@ function evaluateCompatibility(params: {
       severity: 'error',
       code: 'BEDROCK_GEO_UNSUPPORTED',
       message:
-        'Bedrock .geo.json models are not supported by Ember Client. Convert or export as a Java EntityModel (.java) + PNG texture using the Ember Blockbench plugin.',
+        'Bedrock .geo.json models are not supported directly. Import the Blockbench .bbmodel project or export using the Ember Blockbench plugin.',
     });
   }
 
   if (params.hasBbmodelOnly && !params.javaModel && !params.textureBuffer) {
     issues.push({
       severity: 'error',
-      code: 'BBMODEL_ONLY',
+      code: 'BBMODEL_EMPTY',
       message:
-        'Raw .bbmodel files are editable sources only and cannot be rendered directly at runtime. Use the Ember Client Blockbench plugin ("Export Ember Cosmetic" or "Send Cosmetic to Ember") to export a versioned package with a .java model and .png texture.',
+        'The imported .bbmodel project did not contain any exportable cubes or meshes. Add geometry in Blockbench and re-import.',
     });
   }
 
@@ -293,8 +298,24 @@ function evaluateCompatibility(params: {
   let supportedEdition: CosmeticEditionSupport = 'unsupported';
 
   if (params.javaModel) {
-    formatKind = manifest ? 'ember-package' : 'java-entity-model';
-    formatVersion = manifest ? `Ember Package v${manifest.schemaVersion ?? 1} (.java)` : 'Java EntityModel (.java)';
+    const srcFormatId = (params.bbmodelFormatId || manifest?.sourceFormat || '').toLowerCase();
+    const srcFormatLabel =
+      params.bbmodelFormatLabel ||
+      manifest?.sourceFormatLabel ||
+      (srcFormatId ? getBlockbenchFormatLabel(srcFormatId) : '');
+
+    if (manifest) {
+      formatKind = 'ember-package';
+      formatVersion = srcFormatLabel
+        ? `Ember Package v${manifest.schemaVersion ?? 1} (${srcFormatLabel})`
+        : `Ember Package v${manifest.schemaVersion ?? 1} (.java)`;
+    } else if (params.bbmodelFormatId) {
+      formatKind = srcFormatId === 'free' ? 'bbmodel-generic' : 'bbmodel-project';
+      formatVersion = `Blockbench ${srcFormatLabel || 'Generic Model'} (.bbmodel)`;
+    } else {
+      formatKind = 'java-entity-model';
+      formatVersion = 'Java EntityModel (.java)';
+    }
     supportedEdition = 'java';
 
     if (params.cubeCount === 0) {
@@ -302,7 +323,7 @@ function evaluateCompatibility(params: {
         severity: 'error',
         code: 'NO_CUBOIDS',
         message:
-          'No 3D cuboids were found in the .java model. Export from Blockbench as a Java Entity Model (Fabric/Yarn, Mojang/Forge, or Legacy Modded Entity) with at least one cube.',
+          'No 3D cuboids or meshes were found in the model. Add at least one cube or mesh in Blockbench (Generic Model, Modded Entity, or Java Block/Item).',
       });
     } else if (params.cubeCount > 300) {
       issues.push({
@@ -600,7 +621,7 @@ function parsePackageBufferToAsset(
     }
   }
 
-  // 5. Optional editable .bbmodel source (stored strictly locally, never rendered directly)
+  // 5. Optional editable .bbmodel source (also auto-converted if no .java is present in the zip!)
   const rawBbmodelEntry = pickEntry(manifest?.bbmodelFile, (n) => n.endsWith('.bbmodel'));
   if (rawBbmodelEntry) {
     const buf = rawBbmodelEntry.getData();
@@ -625,6 +646,47 @@ function parsePackageBufferToAsset(
           message: 'Included .bbmodel source was not valid JSON and was skipped.',
         });
       }
+    }
+  }
+
+  // Auto-convert .bbmodel (Generic Model, Modded Entity, Java Block/Item, etc.) when archive has no .java
+  let convertedBbFormatId: string | null = null;
+  let convertedBbFormatLabel: string | null = null;
+  let convertedBbName: string | null = null;
+
+  if (!javaEntry && bbmodelEntry) {
+    try {
+      const converted = convertBbmodelToJavaModel(bbmodelEntry.content, bbmodelEntry.fileName);
+      convertedBbFormatId = converted.sourceFormatId;
+      convertedBbFormatLabel = converted.sourceFormatLabel;
+      convertedBbName = converted.name;
+      for (const w of converted.warnings) {
+        extraIssues.push({ severity: 'warning', code: 'BBMODEL_CONVERSION_NOTE', message: w });
+      }
+      javaEntry = {
+        fileName: converted.javaFileName,
+        content: converted.javaSource,
+      };
+      if (!textureEntry && converted.textureDataUrl) {
+        const decoded = decodeDataUrl(converted.textureDataUrl);
+        if (decoded) {
+          const imgCheck = inspectImageBuffer(decoded.buffer, false);
+          if (imgCheck.valid) {
+            textureEntry = {
+              fileName: converted.textureFileName || 'texture.png',
+              buffer: decoded.buffer,
+              width: imgCheck.width,
+              height: imgCheck.height,
+            };
+          }
+        }
+      }
+    } catch (err) {
+      extraIssues.push({
+        severity: 'error',
+        code: 'BBMODEL_CONVERSION_FAILED',
+        message: `Could not convert ${bbmodelEntry.fileName}: ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
   }
 
@@ -657,12 +719,15 @@ function parsePackageBufferToAsset(
     textureHeight: textureEntry?.height,
     hasGeoJson,
     hasBbmodelOnly: Boolean(bbmodelEntry && !javaModel && !textureEntry),
+    bbmodelFormatId: convertedBbFormatId,
+    bbmodelFormatLabel: convertedBbFormatLabel,
     extraIssues,
   });
 
   const now = new Date().toISOString();
   const id = existingId || crypto.randomUUID();
   const fallbackName =
+    convertedBbName ||
     humanizeFileName(sourceFileName) ||
     (javaModel?.className ? humanizeFileName(javaModel.className) : 'Untitled Model');
 
@@ -699,6 +764,36 @@ function parsePackageBufferToAsset(
   return { asset, bbmodelContent: bbmodelEntry?.content ?? null };
 }
 
+export function importBbmodelTextToLibrary(
+  rawJsonText: string,
+  sourceFileName: string,
+  options?: {
+    name?: string;
+    cosmeticType?: CosmeticCategory;
+    textureDataUrl?: string | null;
+    textureFileName?: string | null;
+    replaceModelId?: string;
+  }
+): BlockbenchModelAsset {
+  const byteLen = Buffer.byteLength(rawJsonText, 'utf-8');
+  if (byteLen === 0) throw new Error('Blockbench model file is empty.');
+  if (byteLen > MAX_BBMODEL_BYTES) {
+    throw new Error('Blockbench model file exceeds the 5 MB size limit.');
+  }
+  const cleanFileName = path.basename(sourceFileName || 'model.bbmodel');
+  return importManualFilesToLibrary(
+    {
+      name: options?.name,
+      cosmeticType: options?.cosmeticType ?? 'wings',
+      textureDataUrl: options?.textureDataUrl ?? null,
+      textureFileName: options?.textureFileName ?? null,
+      bbmodelFileName: cleanFileName,
+      bbmodelContent: rawJsonText,
+    },
+    options?.replaceModelId
+  );
+}
+
 export function importPackageFileToLibrary(
   filePath: string,
   source: 'blockbench-plugin' | 'package-import' = 'package-import',
@@ -707,18 +802,24 @@ export function importPackageFileToLibrary(
   const lower = filePath.toLowerCase();
   const baseName = path.basename(filePath);
 
-  if (lower.endsWith('.bbmodel')) {
-    throw new Error(
-      'Raw .bbmodel files are editable Blockbench projects and cannot be imported directly as runtime cosmetics. Open it in Blockbench and use "Ember Client → Export Ember Cosmetic" (or "Send Cosmetic to Ember") to export a validated .embercosmetic.zip package.'
-    );
-  }
   if (lower.endsWith('.geo.json')) {
     throw new Error(
-      'Bedrock .geo.json models are not supported by Ember Client. Export as a Java EntityModel (.java) + PNG texture or use the Ember Blockbench plugin.'
+      'Bedrock .geo.json models are not supported directly. Import your Blockbench .bbmodel project or export using the Ember Blockbench plugin.'
     );
   }
+  if (lower.endsWith('.bbmodel') || lower.endsWith('.json')) {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) throw new Error('Selected path is not a file.');
+    if (stat.size > MAX_BBMODEL_BYTES) {
+      throw new Error('Blockbench model file exceeds the 5 MB size limit.');
+    }
+    const rawText = fs.readFileSync(filePath, 'utf-8');
+    return importBbmodelTextToLibrary(rawText, baseName, { replaceModelId });
+  }
   if (!lower.endsWith('.zip')) {
-    throw new Error('Select an .embercosmetic.zip or .zip cosmetic package (or use Manual .java + .png import).');
+    throw new Error(
+      'Select a Blockbench .bbmodel (Generic Model or Modded Entity), .embercosmetic.zip, .zip, or .json model file.'
+    );
   }
 
   const stat = fs.statSync(filePath);
@@ -842,9 +943,14 @@ export function importManualFilesToLibrary(
 
   let bbmodelContent: string | null = null;
   let bbmodelFileName: string | null = null;
+  let bbmodelFormatId: string | null = null;
+  let bbmodelFormatLabel: string | null = null;
+  let bbmodelDerivedName: string | null = null;
+  let bbmodelDerivedTexName: string | null = null;
+
   if (input.bbmodelContent) {
     if (Buffer.byteLength(input.bbmodelContent, 'utf-8') > MAX_BBMODEL_BYTES) {
-      throw new Error('Editable .bbmodel source exceeds the 5 MB limit.');
+      throw new Error('Blockbench .bbmodel file exceeds the 5 MB limit.');
     }
     try {
       JSON.parse(input.bbmodelContent);
@@ -852,9 +958,52 @@ export function importManualFilesToLibrary(
       bbmodelFileName = path.basename(input.bbmodelFileName || 'source.bbmodel');
     } catch {
       extraIssues.push({
-        severity: 'warning',
+        severity: 'error',
         code: 'INVALID_BBMODEL_JSON',
-        message: 'Provided .bbmodel file was not valid JSON and was skipped.',
+        message: 'Provided Blockbench .bbmodel / .json file is not valid JSON.',
+      });
+    }
+  }
+
+  // If no .java was supplied but a .bbmodel / Blockbench JSON was supplied, auto-convert it
+  // (registers Generic Models, Modded Entity, Java Block/Item, Bedrock projects directly!)
+  if (!javaModel && bbmodelContent) {
+    try {
+      const converted = convertBbmodelToJavaModel(bbmodelContent, bbmodelFileName || 'model.bbmodel');
+      bbmodelFormatId = converted.sourceFormatId;
+      bbmodelFormatLabel = converted.sourceFormatLabel;
+      bbmodelDerivedName = converted.name;
+      for (const w of converted.warnings) {
+        extraIssues.push({ severity: 'warning', code: 'BBMODEL_CONVERSION_NOTE', message: w });
+      }
+      parsedJava = parseJavaModelGeometry(converted.javaSource);
+      javaModel = {
+        fileName: converted.javaFileName,
+        className: parsedJava.className,
+        textureWidth: parsedJava.textureWidth,
+        textureHeight: parsedJava.textureHeight,
+        partNames: parsedJava.bones.map((b) => b.id),
+        content: converted.javaSource,
+      };
+      // Use embedded PNG texture from .bbmodel if the user didn't supply a separate .png override
+      if (!textureBuffer && converted.textureDataUrl) {
+        const decoded = decodeDataUrl(converted.textureDataUrl);
+        if (decoded) {
+          const imgCheck = inspectImageBuffer(decoded.buffer, false);
+          if (imgCheck.valid) {
+            textureBuffer = decoded.buffer;
+            textureWidth = imgCheck.width;
+            textureHeight = imgCheck.height;
+            textureDataUrl = `data:image/png;base64,${decoded.buffer.toString('base64')}`;
+            bbmodelDerivedTexName = converted.textureFileName || 'texture.png';
+          }
+        }
+      }
+    } catch (err) {
+      extraIssues.push({
+        severity: 'error',
+        code: 'BBMODEL_CONVERSION_FAILED',
+        message: `Could not convert Blockbench model: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
   }
@@ -869,15 +1018,21 @@ export function importManualFilesToLibrary(
     textureWidth,
     textureHeight,
     hasBbmodelOnly: Boolean(bbmodelContent && !javaModel && !textureBuffer),
+    bbmodelFormatId,
+    bbmodelFormatLabel,
     extraIssues,
   });
 
   const now = new Date().toISOString();
   const id = replaceModelId || crypto.randomUUID();
   const fallbackName =
+    bbmodelDerivedName ||
     (input.javaFileName ? humanizeFileName(input.javaFileName) : '') ||
+    (bbmodelFileName ? humanizeFileName(bbmodelFileName) : '') ||
     (input.textureFileName ? humanizeFileName(input.textureFileName) : '') ||
     'Untitled Model';
+
+  const isActualBbmodelFile = Boolean(bbmodelContent && bbmodelFileName?.toLowerCase().endsWith('.bbmodel'));
 
   const asset: BlockbenchModelAsset = {
     id,
@@ -890,31 +1045,35 @@ export function importManualFilesToLibrary(
     issues: evaluation.issues,
     javaModel,
     textureDataUrl,
-    textureFileName: input.textureFileName ? path.basename(input.textureFileName) : null,
+    textureFileName: input.textureFileName
+      ? path.basename(input.textureFileName)
+      : bbmodelDerivedTexName,
     textureWidth,
     textureHeight,
     thumbnailDataUrl,
-    hasBbmodelSource: Boolean(bbmodelContent),
-    bbmodelFileName,
+    hasBbmodelSource: isActualBbmodelFile,
+    bbmodelFileName: isActualBbmodelFile ? bbmodelFileName : null,
     defaultTransform: sanitizeTransform(input.defaultTransform, cosmeticType),
     boneCount: parsedJava?.bones.length ?? 0,
     cubeCount: parsedJava?.totalCubes ?? 0,
     source: 'manual-files',
     sourceFileName: input.javaFileName
       ? path.basename(input.javaFileName)
-      : input.textureFileName
-        ? path.basename(input.textureFileName)
-        : null,
+      : bbmodelFileName
+        ? path.basename(bbmodelFileName)
+        : input.textureFileName
+          ? path.basename(input.textureFileName)
+          : null,
     createdAt: existingIdx >= 0 ? db.models[existingIdx].createdAt : now,
     updatedAt: now,
   };
 
   if (existingIdx >= 0) {
     db.models[existingIdx] = asset;
-    if (bbmodelContent) saveBbmodelSourceFile(asset.id, bbmodelContent);
+    if (isActualBbmodelFile && bbmodelContent) saveBbmodelSourceFile(asset.id, bbmodelContent);
   } else {
     db.models.unshift(asset);
-    if (bbmodelContent) saveBbmodelSourceFile(asset.id, bbmodelContent);
+    if (isActualBbmodelFile && bbmodelContent) saveBbmodelSourceFile(asset.id, bbmodelContent);
   }
 
   saveLibraryDb(db);
@@ -991,7 +1150,12 @@ export function updateLibraryModelMetadata(
     defaultTransform: nextTransform,
     thumbnailDataUrl: nextThumb,
     supportedEdition: evalRes.supportedEdition,
-    formatKind: cur.formatKind === 'ember-package' ? 'ember-package' : evalRes.formatKind,
+    formatKind:
+      cur.formatKind === 'ember-package' ||
+      cur.formatKind === 'bbmodel-generic' ||
+      cur.formatKind === 'bbmodel-project'
+        ? cur.formatKind
+        : evalRes.formatKind,
     compatibility: evalRes.compatibility,
     issues: evalRes.issues,
     updatedAt: new Date().toISOString(),

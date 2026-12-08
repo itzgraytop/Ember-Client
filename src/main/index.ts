@@ -109,6 +109,7 @@ import {
 import {
   deleteLibraryModel,
   getBlockbenchAppStatus,
+  importBbmodelTextToLibrary,
   importManualFilesToLibrary,
   importPackageBufferToLibrary,
   importPackageFileToLibrary,
@@ -787,10 +788,13 @@ function registerIpcHandlers(): void {
     const win = BrowserWindow.fromWebContents(e.sender);
     const res = await dialog.showOpenDialog(win!, {
       title: replaceModelId
-        ? 'Select Replacement Blockbench Cosmetic Package (.embercosmetic.zip)'
-        : 'Import Blockbench Cosmetic Package (.embercosmetic.zip / .zip)',
+        ? 'Select Replacement Blockbench Model (.bbmodel / .embercosmetic.zip / .zip / .json)'
+        : 'Import Blockbench Model (.bbmodel / .embercosmetic.zip / .zip / .json)',
       filters: [
-        { name: 'Ember Cosmetic Package', extensions: ['zip'] },
+        { name: 'Blockbench Models & Packages', extensions: ['bbmodel', 'zip', 'json'] },
+        { name: 'Blockbench Project (.bbmodel)', extensions: ['bbmodel'] },
+        { name: 'Ember Cosmetic Package (.zip)', extensions: ['zip'] },
+        { name: 'Blockbench / Minecraft JSON (.json)', extensions: ['json'] },
         { name: 'All Files', extensions: ['*'] },
       ],
       properties: ['openFile'],
@@ -808,17 +812,21 @@ function registerIpcHandlers(): void {
         throw new Error('Empty package data.');
       }
       const lower = (fileName || '').toLowerCase();
-      if (lower.endsWith('.bbmodel')) {
-        throw new Error(
-          'Raw .bbmodel files cannot be imported directly. Export a validated .embercosmetic.zip package using the Ember Client Blockbench plugin.'
-        );
-      }
       if (lower.endsWith('.geo.json')) {
         throw new Error(
-          'Bedrock .geo.json models are not supported. Export a Java EntityModel (.java) + PNG texture using the Ember Client Blockbench plugin.'
+          'Bedrock .geo.json models are not supported directly. Import your Blockbench .bbmodel project or export using the Ember Client Blockbench plugin.'
         );
       }
       const buf = Buffer.from(base64, 'base64');
+      if (lower.endsWith('.bbmodel') || lower.endsWith('.json')) {
+        const imported = importBbmodelTextToLibrary(
+          buf.toString('utf-8'),
+          path.basename(fileName || 'model.bbmodel'),
+          { replaceModelId }
+        );
+        broadcastToAll('models:updated', { importedId: imported.id, importedName: imported.name });
+        return imported;
+      }
       const imported = importPackageBufferToLibrary(
         buf,
         path.basename(fileName || 'package.embercosmetic.zip'),

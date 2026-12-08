@@ -949,7 +949,8 @@ export const CapePreview3D: React.FC<CapePreview3DProps> = ({
             });
 
             const projected = worldVerts.map((v) => project(v, w, h, zoomDist));
-            const uvs = mcBoxUvs(cube.uv[0], cube.uv[1], sw, sh, sd, cube.mirror);
+            const boxUvs = mcBoxUvs(cube.uv[0], cube.uv[1], sw, sh, sd, cube.mirror);
+            const uvs = cube.faceUvs ? { ...boxUvs, ...cube.faceUvs } : boxUvs;
 
             for (const fd of faceDefs) {
               const [i0, i1, i2, i3] = fd.indices;
