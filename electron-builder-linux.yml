@@ -13,6 +13,10 @@ files:
 extraResources:
   - from: assets/branding
     to: assets/branding
+  - from: assets/mod-manifest.json
+    to: assets/mod-manifest.json
+  - from: ember-client-mod/dist
+    to: ember-client-mod/dist
   - from: plugins/blockbench-ember-cosmetics
     to: plugins/blockbench-ember-cosmetics
 linux:
