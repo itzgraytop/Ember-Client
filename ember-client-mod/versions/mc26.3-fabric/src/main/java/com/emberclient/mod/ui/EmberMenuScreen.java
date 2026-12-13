@@ -96,7 +96,7 @@ public final class EmberMenuScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean isDoubleClick) {
-        if (event.button() == 0) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             if (isInside(event.x(), event.y(), modsX, modsY, modsW, modsH)) {
                 // Intentionally no action yet
                 return true;

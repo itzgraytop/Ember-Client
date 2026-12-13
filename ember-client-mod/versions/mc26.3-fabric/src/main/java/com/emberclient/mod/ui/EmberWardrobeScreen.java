@@ -631,7 +631,7 @@ public final class EmberWardrobeScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean isDoubleClick) {
-        if (event.button() == 0) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             for (int i = hitRects.size() - 1; i >= 0; i--) {
                 HitRect r = hitRects.get(i);
                 if (isInside(event.x(), event.y(), r.x, r.y, r.w, r.h)) {
@@ -652,7 +652,7 @@ public final class EmberWardrobeScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (draggingPreview && event.button() == 0) {
+        if (draggingPreview && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             previewYaw += (float) dx * 2.5f;
             return true;
         }
@@ -661,7 +661,7 @@ public final class EmberWardrobeScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
-        if (event.button() == 0) draggingPreview = false;
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) draggingPreview = false;
         return super.mouseReleased(event);
     }
 
