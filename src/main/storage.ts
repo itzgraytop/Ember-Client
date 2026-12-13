@@ -71,7 +71,7 @@ export function getAppPaths(): AppPaths {
 export function readJsonFile<T>(filePath: string, fallback: T): T {
   try {
     if (!fs.existsSync(filePath)) return fallback;
-    const raw = fs.readFileSync(filePath, 'utf-8');
+    const raw = fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '');
     return JSON.parse(raw) as T;
   } catch {
     return fallback;

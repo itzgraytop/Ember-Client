@@ -1,51 +1,51 @@
-﻿{
-    "schemaVersion":  1,
-    "entries":  [
-                    {
-                        "minecraftVersion":  "26.3",
-                        "loader":  "fabric",
-                        "minLoaderVersion":  "0.20.0",
-                        "requiredJavaMajor":  25,
-                        "modId":  "emberclient",
-                        "modVersion":  "1.0.0",
-                        "fileName":  "ember-client-1.0.0-mc26.3-fabric.jar",
-                        "packagedRelativePath":  "ember-client-mod/dist/ember-client-1.0.0-mc26.3-fabric.jar",
-                        "downloadUrl":  "",
-                        "sha256":  "b5937e1625f407caf43bd6c6c106ef5beaaab2a3cda411d26a975a810a9c3aa7",
-                        "dependencies":  [
-                                             {
-                                                 "modId":  "fabric-api",
-                                                 "displayName":  "Fabric API",
-                                                 "version":  "0.168.0+26.3",
-                                                 "fileName":  "fabric-api-0.168.0+26.3.jar",
-                                                 "downloadUrl":  "https://cdn.modrinth.com/data/P7dR8mSH/versions/MkVuWdxf/fabric-api-0.168.0%2B26.3.jar",
-                                                 "sha256":  "74a96cedd1bf0a16a7e93912dfba4efda6f53e65954fe77b3d3b922a41b7f94f",
-                                                 "existingFilePrefix":  "fabric-api-"
-                                             }
-                                         ]
-                    },
-                    {
-                        "minecraftVersion":  "1.21.1",
-                        "loader":  "fabric",
-                        "minLoaderVersion":  "0.16.0",
-                        "requiredJavaMajor":  21,
-                        "modId":  "emberclient",
-                        "modVersion":  "1.0.0",
-                        "fileName":  "ember-client-1.0.0-mc1.21.1-fabric.jar",
-                        "packagedRelativePath":  "ember-client-mod/dist/ember-client-1.0.0-mc1.21.1-fabric.jar",
-                        "downloadUrl":  "",
-                        "sha256":  "377b9a41c75d41c82a1717a7048b335a90cd7f23d819059a07fe2265f4c47001",
-                        "dependencies":  [
-                                             {
-                                                 "modId":  "fabric-api",
-                                                 "displayName":  "Fabric API",
-                                                 "version":  "0.116.19+1.21.1",
-                                                 "fileName":  "fabric-api-0.116.19+1.21.1.jar",
-                                                 "downloadUrl":  "https://cdn.modrinth.com/data/P7dR8mSH/versions/xAFIszFy/fabric-api-0.116.19%2B1.21.1.jar",
-                                                 "sha256":  "45eaea339da225d036151f1781566fd57359679f565e4677e040e448617db86d",
-                                                 "existingFilePrefix":  "fabric-api-"
-                                             }
-                                         ]
-                    }
-                ]
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "minecraftVersion": "26.3",
+      "loader": "fabric",
+      "minLoaderVersion": "0.20.0",
+      "requiredJavaMajor": 25,
+      "modId": "emberclient",
+      "modVersion": "1.0.0",
+      "fileName": "ember-client-1.0.0-mc26.3-fabric.jar",
+      "packagedRelativePath": "ember-client-mod/dist/ember-client-1.0.0-mc26.3-fabric.jar",
+      "downloadUrl": "",
+      "sha256": "b5937e1625f407caf43bd6c6c106ef5beaaab2a3cda411d26a975a810a9c3aa7",
+      "dependencies": [
+        {
+          "modId": "fabric-api",
+          "displayName": "Fabric API",
+          "version": "0.168.0+26.3",
+          "fileName": "fabric-api-0.168.0+26.3.jar",
+          "downloadUrl": "https://cdn.modrinth.com/data/P7dR8mSH/versions/MkVuWdxf/fabric-api-0.168.0%2B26.3.jar",
+          "sha256": "74a96cedd1bf0a16a7e93912dfba4efda6f53e65954fe77b3d3b922a41b7f94f",
+          "existingFilePrefix": "fabric-api-"
+        }
+      ]
+    },
+    {
+      "minecraftVersion": "1.21.1",
+      "loader": "fabric",
+      "minLoaderVersion": "0.16.0",
+      "requiredJavaMajor": 21,
+      "modId": "emberclient",
+      "modVersion": "1.0.0",
+      "fileName": "ember-client-1.0.0-mc1.21.1-fabric.jar",
+      "packagedRelativePath": "ember-client-mod/dist/ember-client-1.0.0-mc1.21.1-fabric.jar",
+      "downloadUrl": "",
+      "sha256": "377b9a41c75d41c82a1717a7048b335a90cd7f23d819059a07fe2265f4c47001",
+      "dependencies": [
+        {
+          "modId": "fabric-api",
+          "displayName": "Fabric API",
+          "version": "0.116.19+1.21.1",
+          "fileName": "fabric-api-0.116.19+1.21.1.jar",
+          "downloadUrl": "https://cdn.modrinth.com/data/P7dR8mSH/versions/xAFIszFy/fabric-api-0.116.19%2B1.21.1.jar",
+          "sha256": "45eaea339da225d036151f1781566fd57359679f565e4677e040e448617db86d",
+          "existingFilePrefix": "fabric-api-"
+        }
+      ]
+    }
+  ]
 }
