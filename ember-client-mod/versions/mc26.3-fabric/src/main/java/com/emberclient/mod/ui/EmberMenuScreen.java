@@ -102,7 +102,9 @@ public final class EmberMenuScreen extends Screen {
                 return true;
             }
             if (isInside(event.x(), event.y(), shirtX, shirtY, shirtSize, shirtSize)) {
-                // Intentionally no action yet
+                if (minecraft != null) {
+                    minecraft.gui.setScreen(new EmberWardrobeScreen());
+                }
                 return true;
             }
         }

@@ -11,6 +11,7 @@ public record CosmeticItem(
         int previewColor,
         String textureDataUrl,
         String catalogPhotoDataUrl,
+        String checkoutUrl,
         CosmeticOwnershipStatus status,
         boolean devPreviewOnly
 ) {

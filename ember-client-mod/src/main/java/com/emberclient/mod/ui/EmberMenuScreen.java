@@ -97,7 +97,9 @@ public final class EmberMenuScreen extends Screen {
                 return true;
             }
             if (isInside(mouseX, mouseY, shirtX, shirtY, shirtSize, shirtSize)) {
-                // Intentionally no action yet
+                if (client != null) {
+                    client.setScreen(new EmberWardrobeScreen());
+                }
                 return true;
             }
         }

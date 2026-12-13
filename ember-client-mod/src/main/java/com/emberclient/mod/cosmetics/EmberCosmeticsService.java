@@ -20,31 +20,31 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
-/**
- * Connects safely to the existing Ember Client cosmetics backend using the non-sensitive
- * launcher session context written to <profile>/config/ember-session.json.
- *
- * Security & honesty guarantees:
- * - Never embeds private API keys, payment secrets, or admin tokens in the JAR.
- * - Never reads or stores Microsoft/Minecraft passwords.
- * - Never falsely unlocks or marks unowned paid cosmetics as owned locally.
- * - Falls back cleanly to a clearly labeled Development Preview Catalog only when no
- *   backend URL is configured (local-only mode).
- */
 public final class EmberCosmeticsService implements CosmeticsRepository {
     private static final Gson GSON = new Gson();
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(6))
             .build();
 
+    private static final List<CosmeticCategory> DEFAULT_CATEGORIES = List.of(
+            new CosmeticCategory("cape", "Capes", true),
+            new CosmeticCategory("hat", "Hats", true),
+            new CosmeticCategory("wings", "Wings", true),
+            new CosmeticCategory("aura", "Auras", true),
+            new CosmeticCategory("cloak", "Cloaks", true),
+            new CosmeticCategory("badge", "Badges", true)
+    );
+
     private volatile ServiceState serviceState = ServiceState.LOADING;
     private volatile String statusMessage = "Connecting to Ember Cosmetics...";
     private volatile List<CosmeticItem> catalog = List.of();
+    private volatile List<CosmeticCategory> categories = DEFAULT_CATEGORIES;
     private volatile String backendUrl = "";
     private volatile String sessionUuid = "";
     private volatile String sessionUsername = "";
@@ -110,6 +110,11 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
     }
 
     @Override
+    public List<CosmeticCategory> getCategories() {
+        return categories;
+    }
+
+    @Override
     public CompletableFuture<Void> refreshAsync() {
         loadSessionContext();
         String playerUuid = getActivePlayerUuid();
@@ -117,20 +122,20 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
 
         if (playerUuid.isBlank()) {
             this.serviceState = ServiceState.SIGNED_OUT;
-            this.statusMessage = "Signed out — launch with a Microsoft account in Ember Client to sync cosmetics.";
-            this.catalog = buildDevPreviewCatalog();
+            this.statusMessage = "Signed out — launch with a Microsoft account in Ember Client.";
+            this.catalog = List.of();
             return CompletableFuture.completedFuture(null);
         }
 
         if (url.isBlank()) {
             this.serviceState = ServiceState.DEV_OFFLINE_CATALOG;
-            this.statusMessage = "Development Preview Mode (no Ember backend URL configured). Paid items cannot be unlocked locally.";
-            this.catalog = buildDevPreviewCatalog();
+            this.statusMessage = "No Ember backend URL configured in launcher.";
+            this.catalog = List.of();
             return CompletableFuture.completedFuture(null);
         }
 
         this.serviceState = ServiceState.LOADING;
-        this.statusMessage = "Syncing cosmetics from Ember backend...";
+        this.statusMessage = "Syncing cosmetics...";
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(url + "/api/v1/store/state"))
@@ -143,14 +148,14 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
                 .thenAccept(response -> {
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
                         this.serviceState = ServiceState.OFFLINE_ERROR;
-                        this.statusMessage = "Ember Cosmetics service returned HTTP " + response.statusCode() + ".";
+                        this.statusMessage = "Store service returned HTTP " + response.statusCode() + ".";
                         return;
                     }
                     parseStoreState(response.body(), playerUuid);
                 })
                 .exceptionally(ex -> {
                     this.serviceState = ServiceState.OFFLINE_ERROR;
-                    this.statusMessage = "Offline — could not reach Ember Cosmetics service. Check your connection and retry.";
+                    this.statusMessage = "Offline — could not reach Ember Store.";
                     EmberClientMod.LOGGER.warn("Ember Cosmetics refresh failed: {}", ex.getMessage());
                     return null;
                 });
@@ -158,30 +163,22 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
 
     @Override
     public CompletableFuture<String> setEquippedAsync(CosmeticItem item, boolean equip) {
-        if (item == null) {
-            return CompletableFuture.completedFuture("No cosmetic selected.");
-        }
-        if (item.devPreviewOnly()) {
-            return CompletableFuture.completedFuture("Development preview item — connect an Ember account & backend in the launcher to equip real cosmetics.");
-        }
+        if (item == null) return CompletableFuture.completedFuture("No cosmetic selected.");
         if (!item.isOwnedOrEquipped()) {
-            return CompletableFuture.completedFuture("You do not own this cosmetic. Acquire it in the Ember Client Launcher Store.");
+            return CompletableFuture.completedFuture("You do not own this cosmetic yet.");
         }
         String playerUuid = getActivePlayerUuid();
         String playerName = getActivePlayerName();
         if (playerUuid.isBlank() || backendUrl.isBlank()) {
-            return CompletableFuture.completedFuture("Sign in and connect to Ember backend to change equipped cosmetics.");
+            return CompletableFuture.completedFuture("Sign in and connect to Ember backend first.");
         }
 
         JsonObject payload = new JsonObject();
         payload.addProperty("uuid", playerUuid);
         payload.addProperty("username", playerName.isBlank() ? playerUuid : playerName);
         payload.addProperty("category", item.category());
-        if (equip) {
-            payload.addProperty("itemId", item.id());
-        } else {
-            payload.add("itemId", null);
-        }
+        if (equip) payload.addProperty("itemId", item.id());
+        else payload.add("itemId", null);
 
         HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
                 .uri(URI.create(backendUrl + "/api/v1/store/equip"))
@@ -199,7 +196,7 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
                 .thenCompose(response -> {
                     if (response.statusCode() < 200 || response.statusCode() >= 300) {
                         return CompletableFuture.completedFuture(
-                                "Could not update equipped cosmetic (HTTP " + response.statusCode() + ")."
+                                "Could not update cosmetic (HTTP " + response.statusCode() + ")."
                         );
                     }
                     if ("cape".equalsIgnoreCase(item.category())) {
@@ -214,15 +211,112 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
                             equip ? "Equipped " + item.name() + "!" : "Unequipped " + item.name() + "."
                     );
                 })
-                .exceptionally(ex -> "Network error while updating cosmetic: " + ex.getMessage());
+                .exceptionally(ex -> "Network error: " + ex.getMessage());
+    }
+
+    @Override
+    public CompletableFuture<PurchaseResult> purchaseOrClaimAsync(CosmeticItem item) {
+        if (item == null) {
+            return CompletableFuture.completedFuture(new PurchaseResult(false, false, null, "No item selected."));
+        }
+        if (item.isOwnedOrEquipped()) {
+            return CompletableFuture.completedFuture(new PurchaseResult(true, false, null, "You already own " + item.name() + "."));
+        }
+        String playerUuid = getActivePlayerUuid();
+        String playerName = getActivePlayerName();
+        if (playerUuid.isBlank() || backendUrl.isBlank()) {
+            return CompletableFuture.completedFuture(new PurchaseResult(false, false, null, "Sign in and connect to Ember backend first."));
+        }
+
+        JsonObject payload = new JsonObject();
+        payload.addProperty("uuid", playerUuid);
+        payload.addProperty("username", playerName.isBlank() ? playerUuid : playerName);
+        payload.addProperty("itemId", item.id());
+
+        HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
+                .uri(URI.create(backendUrl + "/api/v1/store/claim"))
+                .timeout(Duration.ofSeconds(8))
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json");
+        if (sessionToken != null && !sessionToken.isBlank()) {
+            reqBuilder.header("Authorization", "Bearer " + sessionToken);
+        }
+        HttpRequest request = reqBuilder
+                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(payload), StandardCharsets.UTF_8))
+                .build();
+
+        return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
+                .thenCompose(response -> {
+                    JsonObject obj = null;
+                    try {
+                        obj = GSON.fromJson(response.body(), JsonObject.class);
+                    } catch (Exception ignored) {}
+
+                    if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                        String err = obj != null ? getStr(obj, "error", "Store error (HTTP " + response.statusCode() + ")")
+                                : "Store error (HTTP " + response.statusCode() + ")";
+                        return CompletableFuture.completedFuture(new PurchaseResult(false, false, null, err));
+                    }
+
+                    String status = obj != null ? getStr(obj, "status", "") : "";
+                    String msg = obj != null ? getStr(obj, "message", "") : "";
+                    if ("unlocked".equalsIgnoreCase(status)) {
+                        MultiplayerCosmeticSyncManager.invalidatePlayer(playerUuid);
+                        return refreshAsync().thenApply(v -> new PurchaseResult(
+                                true,
+                                false,
+                                null,
+                                msg.isBlank() ? "Unlocked " + item.name() + "! Equip it now." : msg
+                        ));
+                    }
+                    if ("checkout-required".equalsIgnoreCase(status)) {
+                        String checkoutUrl = obj != null ? getStr(obj, "checkoutUrl", "") : "";
+                        return CompletableFuture.completedFuture(new PurchaseResult(
+                                false,
+                                true,
+                                checkoutUrl,
+                                msg.isBlank() ? "Opened checkout in your browser!" : msg
+                        ));
+                    }
+                    return CompletableFuture.completedFuture(new PurchaseResult(
+                            false, false, null, msg.isBlank() ? "Updated store request." : msg
+                    ));
+                })
+                .exceptionally(ex -> new PurchaseResult(false, false, null, "Network error: " + ex.getMessage()));
     }
 
     private void parseStoreState(String jsonBody, String playerUuid) {
         JsonObject root = GSON.fromJson(jsonBody, JsonObject.class);
         if (root == null) {
             this.serviceState = ServiceState.OFFLINE_ERROR;
-            this.statusMessage = "Received invalid response from Ember Cosmetics service.";
+            this.statusMessage = "Invalid response from Ember Store.";
             return;
+        }
+
+        Set<String> hiddenCategories = new HashSet<>();
+        if (root.has("hiddenCategories") && root.get("hiddenCategories").isJsonArray()) {
+            for (JsonElement el : root.getAsJsonArray("hiddenCategories")) {
+                if (el.isJsonPrimitive()) {
+                    hiddenCategories.add(el.getAsString().trim().toLowerCase());
+                }
+            }
+        }
+        Map<String, CosmeticCategory> catMap = new LinkedHashMap<>();
+        for (CosmeticCategory def : DEFAULT_CATEGORIES) {
+            if (!hiddenCategories.contains(def.id().toLowerCase())) {
+                catMap.put(def.id().toLowerCase(), def);
+            }
+        }
+        if (root.has("customCategories") && root.get("customCategories").isJsonArray()) {
+            for (JsonElement el : root.getAsJsonArray("customCategories")) {
+                if (!el.isJsonObject()) continue;
+                JsonObject c = el.getAsJsonObject();
+                String cid = getStr(c, "id", "").trim().toLowerCase();
+                String clabel = getStr(c, "label", "").trim();
+                if (!cid.isEmpty() && !clabel.isEmpty() && !hiddenCategories.contains(cid)) {
+                    catMap.put(cid, new CosmeticCategory(cid, clabel, false));
+                }
+            }
         }
 
         Map<String, String> rarityLabels = new HashMap<>();
@@ -296,10 +390,15 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
             boolean isEquipped = optedIn && isOwned && equippedIds.contains(id);
             if (!published && !isOwned) continue;
 
-            String category = getStr(obj, "category", "cape");
+            String category = getStr(obj, "category", "cape").trim().toLowerCase();
+            if (!category.isEmpty() && !catMap.containsKey(category) && !hiddenCategories.contains(category)) {
+                catMap.put(category, new CosmeticCategory(category, humanizeCategory(category), false));
+            }
+
             String rarityId = getStr(obj, "rarity", "common");
             String textureUrl = getStr(obj, "textureDataUrl", null);
             String photoUrl = getStr(obj, "catalogPhotoDataUrl", null);
+            String checkoutUrl = getStr(obj, "checkoutUrl", "");
 
             CosmeticOwnershipStatus status;
             if (isEquipped) {
@@ -328,52 +427,26 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
                     parseHexColor(getStr(obj, "previewColor", "#DC2626"), 0xDC2626),
                     textureUrl,
                     photoUrl,
+                    checkoutUrl,
                     status,
                     false
             ));
         }
 
-        // Sort: Equipped -> Owned -> Available
         parsed.sort((a, b) -> Integer.compare(a.status().ordinal(), b.status().ordinal()));
-
+        this.categories = Collections.unmodifiableList(new ArrayList<>(catMap.values()));
         this.catalog = Collections.unmodifiableList(parsed);
         this.serviceState = ServiceState.CONNECTED;
         this.statusMessage = optedIn
-                ? "Connected to Ember Cosmetics (" + ownedIds.size() + " owned)"
-                : "Opted out of Ember Cosmetics (re-enable in Launcher Locker)";
+                ? ownedIds.size() + " owned • " + parsed.size() + " total"
+                : "Opted out in Launcher Locker";
     }
 
-    private List<CosmeticItem> buildDevPreviewCatalog() {
-        return List.of(
-                new CosmeticItem(
-                        "dev-crimson-cape",
-                        "Crimson Ember Cape (Dev Preview)",
-                        "cape",
-                        "Founder",
-                        0xEF4444,
-                        "Development-only placeholder entry shown when no Ember backend URL is configured. Connect a backend to sync real cosmetics.",
-                        399,
-                        0xDC2626,
-                        null,
-                        null,
-                        CosmeticOwnershipStatus.AVAILABLE,
-                        true
-                ),
-                new CosmeticItem(
-                        "dev-obsidian-wings",
-                        "Obsidian Wings (Dev Preview)",
-                        "wings",
-                        "Epic",
-                        0xC084FC,
-                        "Development-only preview entry. Paid cosmetics are never unlocked locally.",
-                        499,
-                        0x991B1B,
-                        null,
-                        null,
-                        CosmeticOwnershipStatus.AVAILABLE,
-                        true
-                )
-        );
+    private static String humanizeCategory(String raw) {
+        if (raw == null || raw.isBlank()) return "Other";
+        String spaced = raw.replace('-', ' ').replace('_', ' ').trim();
+        if (spaced.isEmpty()) return "Other";
+        return Character.toUpperCase(spaced.charAt(0)) + spaced.substring(1);
     }
 
     private static String getStr(JsonObject obj, String key, String fallback) {
