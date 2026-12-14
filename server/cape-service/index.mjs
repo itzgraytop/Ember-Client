@@ -1196,7 +1196,7 @@ const server = http.createServer(async (req, res) => {
       if (!verifyPlayerSessionAuth(req, body.uuid, res)) return;
       const db = loadStoreDb();
       const inv = getOrCreateInv(db, body.uuid, body.username);
-      if (body.itemId !== null && !inv.ownedItemIds.includes(body.itemId)) {
+      if (body.itemId != null && !inv.ownedItemIds.includes(body.itemId)) {
         return sendJson(res, 403, { error: 'You do not own this cosmetic.' });
       }
       inv.equipped = inv.equipped || {};

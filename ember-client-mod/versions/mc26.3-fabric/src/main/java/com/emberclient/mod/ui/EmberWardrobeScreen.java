@@ -355,7 +355,14 @@ public final class EmberWardrobeScreen extends Screen {
 
         // Top-left badge
         boolean owned = item.isOwnedOrEquipped();
-        if (owned) {
+        boolean equipped = item.status() == CosmeticOwnershipStatus.EQUIPPED;
+        if (equipped) {
+            String badge = "\u2714 EQUIPPED";
+            int bw = font.width(badge) + 6;
+            g.fill(x + 4, y + 4, x + 4 + bw, y + 14, 0xCC3B0D0D);
+            g.outline(x + 4, y + 4, bw, 10, COL_BTN_EQUIPPED_BORDER);
+            g.text(font, badge, x + 7, y + 5, 0xFFFCA5A5);
+        } else if (owned) {
             String badge = "\u2714 OWNED";
             int bw = font.width(badge) + 6;
             g.fill(x + 4, y + 4, x + 4 + bw, y + 14, COL_OWNED_BG);
@@ -390,8 +397,8 @@ public final class EmberWardrobeScreen extends Screen {
         String label;
         int bg;
         int border;
-        if (item.status() == CosmeticOwnershipStatus.EQUIPPED) {
-            label = "EQUIPPED";
+        if (equipped) {
+            label = "UNEQUIP";
             bg = btnHov ? 0xFFA82222 : COL_BTN_EQUIPPED_BG;
             border = COL_BTN_EQUIPPED_BORDER;
         } else if (owned) {
@@ -489,7 +496,7 @@ public final class EmberWardrobeScreen extends Screen {
                 bg = COL_BTN_BG;
                 border = COL_BTN_BORDER;
             } else if (selected.status() == CosmeticOwnershipStatus.EQUIPPED) {
-                label = hov ? "UNEQUIP" : "EQUIPPED";
+                label = "UNEQUIP";
                 bg = hov ? 0xFFA82222 : COL_BTN_EQUIPPED_BG;
                 border = COL_BTN_EQUIPPED_BORDER;
             } else if (owned) {

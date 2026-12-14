@@ -2,8 +2,10 @@ package com.emberclient.mod.cosmetics;
 
 import com.emberclient.mod.EmberClientMod;
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -28,6 +30,7 @@ import java.util.concurrent.CompletableFuture;
 
 public final class EmberCosmeticsService implements CosmeticsRepository {
     private static final Gson GSON = new Gson();
+    private static final Gson GSON_NULLS = new GsonBuilder().serializeNulls().create();
     private static final HttpClient HTTP = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(6))
             .build();
@@ -178,7 +181,7 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
         payload.addProperty("username", playerName.isBlank() ? playerUuid : playerName);
         payload.addProperty("category", item.category());
         if (equip) payload.addProperty("itemId", item.id());
-        else payload.add("itemId", null);
+        else payload.add("itemId", JsonNull.INSTANCE);
 
         HttpRequest.Builder reqBuilder = HttpRequest.newBuilder()
                 .uri(URI.create(backendUrl + "/api/v1/store/equip"))
@@ -189,7 +192,7 @@ public final class EmberCosmeticsService implements CosmeticsRepository {
             reqBuilder.header("Authorization", "Bearer " + sessionToken);
         }
         HttpRequest request = reqBuilder
-                .PUT(HttpRequest.BodyPublishers.ofString(GSON.toJson(payload), StandardCharsets.UTF_8))
+                .PUT(HttpRequest.BodyPublishers.ofString(GSON_NULLS.toJson(payload), StandardCharsets.UTF_8))
                 .build();
 
         return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
