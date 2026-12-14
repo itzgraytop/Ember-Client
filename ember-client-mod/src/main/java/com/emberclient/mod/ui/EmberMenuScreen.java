@@ -2,6 +2,8 @@ package com.emberclient.mod.ui;
 
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.sound.PositionedSoundInstance;
+import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import org.lwjgl.glfw.GLFW;
@@ -93,11 +95,15 @@ public final class EmberMenuScreen extends Screen {
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
         if (button == 0) {
             if (isInside(mouseX, mouseY, modsX, modsY, modsW, modsH)) {
-                // Intentionally no action yet
+                if (client != null) {
+                    client.getSoundManager().play(PositionedSoundInstance.master(SoundEvents.UI_BUTTON_CLICK, 1.0F));
+                    client.setScreen(new EmberModulesScreen());
+                }
                 return true;
             }
             if (isInside(mouseX, mouseY, shirtX, shirtY, shirtSize, shirtSize)) {
                 if (client != null) {
+                    client.getSoundManager().play(PositionedSoundInstance.master(SoundEvents.UI_BUTTON_CLICK, 1.0F));
                     client.setScreen(new EmberWardrobeScreen());
                 }
                 return true;

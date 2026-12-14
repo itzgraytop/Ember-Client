@@ -6,8 +6,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvents;
 
 /**
  * Minimal, non-pausing floating Ember Client launcher overlay opened with Right Shift.
@@ -98,11 +100,15 @@ public final class EmberMenuScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean isDoubleClick) {
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             if (isInside(event.x(), event.y(), modsX, modsY, modsW, modsH)) {
-                // Intentionally no action yet
+                if (minecraft != null) {
+                    minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
+                    minecraft.gui.setScreen(new EmberModulesScreen());
+                }
                 return true;
             }
             if (isInside(event.x(), event.y(), shirtX, shirtY, shirtSize, shirtSize)) {
                 if (minecraft != null) {
+                    minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
                     minecraft.gui.setScreen(new EmberWardrobeScreen());
                 }
                 return true;
