@@ -2,10 +2,13 @@ package com.emberclient.mod;
 
 import com.emberclient.mod.cosmetics.EmberCapeTextureCache;
 import com.emberclient.mod.cosmetics.EmberCosmeticsService;
+import com.emberclient.mod.cps.CpsConfig;
+import com.emberclient.mod.cps.CpsHudRenderer;
 import com.emberclient.mod.ui.EmberMenuScreen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import org.lwjgl.glfw.GLFW;
@@ -14,7 +17,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Main client entrypoint for Ember Client (Minecraft 1.21.1 / Fabric).
- * Provides the Right-Shift floating Ember Client GUI and in-world 3D cosmetics & cape rendering.
+ * Provides the Right-Shift floating Ember Client GUI, CPS HUD module, and 3D cosmetics rendering.
  */
 public final class EmberClientMod implements ClientModInitializer {
     public static final String MOD_ID = "emberclient";
@@ -26,6 +29,7 @@ public final class EmberClientMod implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        CpsConfig.load();
         EmberCapeTextureCache.reloadFromDisk();
         cosmeticsService = new EmberCosmeticsService();
         cosmeticsService.refreshAsync();
@@ -44,6 +48,8 @@ public final class EmberClientMod implements ClientModInitializer {
                 }
             }
         });
+
+        HudRenderCallback.EVENT.register(CpsHudRenderer::renderHud);
 
         LOGGER.info("Ember Client v{} initialized (Minecraft 1.21.1 / Fabric).", MOD_VERSION);
     }

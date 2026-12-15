@@ -5,7 +5,8 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "CapeTextureMixin",
-    "PlayerRendererMixin"
+    "PlayerRendererMixin",
+    "MouseClickMixin"
   ],
   "injectors": {
     "defaultRequire": 1
